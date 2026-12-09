@@ -22,6 +22,7 @@ import UranusAboutView from '@/views/UranusAboutView.vue';
 const route = useRoute();
 const { closeDetail } = useOrbitalView();
 const { hudMode, cycleHudMode } = useHud();
+const isHudClean = computed(() => hudMode.value === 'clean');
 const {
   currentWorld,
   isFlying,
@@ -147,13 +148,13 @@ const plateCatalogText = computed(() => {
     :class="{
       'is-map-open': isStarMapOpen,
       'is-detail': showDetail,
-      'is-hud-clean': hudMode === 'clean',
+      'is-hud-clean': isHudClean,
     }"
   >
     <ObservatoryHud class="shell-fg" />
     <TopBar class="shell-fg" />
 
-    <main class="content-slot shell-fg">
+    <main class="content-slot shell-fg" :inert="isHudClean">
       <div class="identity" :inert="showDetail">
         <div class="world-plate" :class="{ 'is-flying': isFlying }">
           <span id="location-name">{{ plateLocationText }}</span>
@@ -170,15 +171,15 @@ const plateCatalogText = computed(() => {
     </main>
 
     <Transition name="orbit-detail" type="animation" appear>
-      <main v-if="showDetail" class="orbit-detail shell-fg">
+      <main v-if="showDetail" class="orbit-detail shell-fg" :inert="isHudClean">
         <component :is="activeView" detail :slug="renderedSlug" />
       </main>
     </Transition>
-    <OrbitalRail class="shell-fg detail-hide" :inert="showDetail" />
-    <SolarClockControl class="shell-fg" />
-    <MarsBeacon class="shell-fg" />
+    <OrbitalRail class="shell-fg detail-hide" :inert="showDetail || isHudClean" />
+    <SolarClockControl class="shell-fg" :inert="isHudClean" />
+    <MarsBeacon class="shell-fg" :inert="isHudClean" />
 
-    <footer class="site-footer shell-fg detail-hide" :inert="showDetail">
+    <footer class="site-footer shell-fg detail-hide" :inert="showDetail || isHudClean">
       <span>
         Planetary textures by
         <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer">Solar System Scope</a>

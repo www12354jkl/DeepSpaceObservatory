@@ -28,6 +28,7 @@ interface RouteArc {
   cy: number;
   x2: number;
   y2: number;
+  targetScale: number;
   fromColor: string;
   toColor: string;
 }
@@ -57,6 +58,8 @@ const ASTRO_CX = 400;
 const ASTRO_CY = 250;
 const ASTRO_RX = 374;
 const ASTRO_RY = 232;
+const LAUNCH_FLASH_MS = 120;
+const CRT_CLOSE_FALLBACK_MS = 550;
 
 const ASTROLABE_TICKS: AstrolabeTick[] = Array.from({ length: 72 }, (_, idx) => {
   const deg = idx * 5;
@@ -97,7 +100,17 @@ const { currentWorld, isFlying, isStarMapOpen, toggleStarMap } = useFlight();
 const dialogPhase = ref<DialogPhase>('closed');
 const hoveredTarget = ref<HoveredTarget | null>(null);
 const routeArc = ref<RouteArc | null>(null);
+const launchPath = ref<string | null>(null);
 const sheenActive = ref(false);
+
+const routePath = computed(() => {
+  const arc = routeArc.value;
+  return arc ? `M ${arc.x1} ${arc.y1} Q ${arc.cx} ${arc.cy} ${arc.x2} ${arc.y2}` : '';
+});
+const targetAccent = computed(() => {
+  const target = hoveredTarget.value;
+  return target ? WORLDS[target.navId === 'moon' ? 'moon' : target.orbitKey].accent : undefined;
+});
 
 const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 let mapFrame = 0;
@@ -141,13 +154,16 @@ const currentLocationColor = computed(() => {
   if (currentNavId.value.startsWith('note:')) return '#ffd6b5';
   return WORLD_COLORS[currentWorld.value];
 });
+const currentLocationLabel = computed(() =>
+  currentNavId.value.startsWith('note:') ? 'Mars Satellite' : WORLDS[currentWorld.value].name,
+);
 
 const earthHoverPayload: HoveredTarget = {
   navId: 'earth',
   orbitKey: 'earth',
   isSatellite: false,
   label: 'Earth',
-  metric: '1.00 AU',
+  metric: `${WORLDS.earth.au.toFixed(2)} AU`,
   summary: `${WORLDS.earth.section} · Live Astronomical Observatory`,
   color: WORLD_COLORS.earth,
 };
@@ -167,7 +183,7 @@ const marsHoverPayload: HoveredTarget = {
   orbitKey: 'mars',
   isSatellite: false,
   label: 'Mars',
-  metric: '1.52 AU',
+  metric: `${WORLDS.mars.au.toFixed(2)} AU`,
   summary: `Obsidian Notes · ${FEATURED_NOTES.length} featured satellites`,
   color: WORLD_COLORS.mars,
 };
@@ -284,12 +300,16 @@ function computeRouteArc(target: HoveredTarget | null) {
     return;
   }
 
+  // Undo the opening panel's scale when measuring positions for the SVG.
+  const { clientWidth: w, clientHeight: h } = root;
+  const scaleX = w / rootRect.width;
+  const scaleY = h / rootRect.height;
   const fRect = fromEl.getBoundingClientRect();
   const tRect = toEl.getBoundingClientRect();
-  const x1 = fRect.left + fRect.width / 2 - rootRect.left;
-  const y1 = fRect.top + fRect.height / 2 - rootRect.top;
-  const x2 = tRect.left + tRect.width / 2 - rootRect.left;
-  const y2 = tRect.top + tRect.height / 2 - rootRect.top;
+  const x1 = (fRect.left + fRect.width / 2 - rootRect.left) * scaleX;
+  const y1 = (fRect.top + fRect.height / 2 - rootRect.top) * scaleY;
+  const x2 = (tRect.left + tRect.width / 2 - rootRect.left) * scaleX;
+  const y2 = (tRect.top + tRect.height / 2 - rootRect.top) * scaleY;
 
   const dx = x2 - x1;
   const dy = y2 - y1;
@@ -299,11 +319,11 @@ function computeRouteArc(target: HoveredTarget | null) {
     return;
   }
 
-  // 控制点向背离太阳外侧微弯，绘出符合轨道力学的霍曼转移弧线
+  // Bow the preview away from the Sun.
   const mx = (x1 + x2) * 0.5;
   const my = (y1 + y2) * 0.5;
-  const sunX = rootRect.width * 0.5;
-  const sunY = rootRect.height * 0.5;
+  const sunX = w * 0.5;
+  const sunY = h * 0.5;
   const nx = -dy / dist;
   const ny = dx / dist;
   const awayDot = (mx - sunX) * nx + (my - sunY) * ny;
@@ -311,25 +331,28 @@ function computeRouteArc(target: HoveredTarget | null) {
   const bow = Math.min(68, Math.max(20, dist * 0.18));
 
   routeArc.value = {
-    w: rootRect.width,
-    h: rootRect.height,
+    w,
+    h,
     x1,
     y1,
     cx: mx + nx * bow * bowSign,
     cy: my + ny * bow * bowSign,
     x2,
     y2,
+    targetScale: clampVal(toEl.offsetWidth / 16, 0.55, 1.3),
     fromColor: currentLocationColor.value,
     toColor: target.color,
   };
 }
 
 function setHover(target: HoveredTarget) {
+  if (!isStarMapOpen.value || hoveredTarget.value?.navId === target.navId) return;
   hoveredTarget.value = target;
   computeRouteArc(target);
 }
 
 function clearHover(navId?: string) {
+  if (!isStarMapOpen.value) return;
   if (navId && hoveredTarget.value?.navId !== navId) return;
   hoveredTarget.value = null;
   routeArc.value = null;
@@ -378,12 +401,30 @@ function clearTransitionTimers() {
   }
 }
 
+function finishClose(el: HTMLDialogElement) {
+  clearTransitionTimers();
+  const path = launchPath.value;
+  launchPath.value = null;
+  dialogPhase.value = 'closed';
+  if (el.open) el.close();
+  updateMapMotion();
+  if (path) void router.push(path);
+}
+
+function handlePanelAnimationEnd() {
+  const el = dialogRef.value;
+  if (el && dialogPhase.value === 'closing' && !isStarMapOpen.value) {
+    finishClose(el);
+  }
+}
+
 watch(isStarMapOpen, (open) => {
   const el = dialogRef.value;
   if (!el) return;
   clearTransitionTimers();
 
   if (open) {
+    launchPath.value = null;
     stageHovered = false;
     focusPaused = false;
     sheenActive.value = false;
@@ -407,36 +448,28 @@ watch(isStarMapOpen, (open) => {
     }
     updateMapMotion();
   } else {
-    hoveredTarget.value = null;
-    routeArc.value = null;
-    sheenActive.value = false;
-    if (!el.open) {
-      dialogPhase.value = 'closed';
-      updateMapMotion();
-      return;
+    const launching = launchPath.value !== null;
+    if (!launching) {
+      hoveredTarget.value = null;
+      routeArc.value = null;
     }
-    if (motionQuery.matches) {
-      dialogPhase.value = 'closed';
-      el.close();
-      updateMapMotion();
+    sheenActive.value = false;
+    if (!el.open || motionQuery.matches) {
+      finishClose(el);
     } else {
       dialogPhase.value = 'closing';
       updateMapMotion();
       closeTimer = window.setTimeout(() => {
-        closeTimer = null;
-        if (el.open && !isStarMapOpen.value) {
-          el.close();
-        }
-        if (!isStarMapOpen.value) {
-          dialogPhase.value = 'closed';
-        }
-      }, 370);
+        if (!isStarMapOpen.value) finishClose(el);
+      }, CRT_CLOSE_FALLBACK_MS + (launching ? LAUNCH_FLASH_MS : 0));
     }
   }
 });
 
 function handleNativeClose() {
+  if (dialogRef.value?.open) return;
   clearTransitionTimers();
+  launchPath.value = null;
   hoveredTarget.value = null;
   routeArc.value = null;
   sheenActive.value = false;
@@ -451,9 +484,13 @@ function handleBackdropClick(event: MouseEvent) {
   }
 }
 
-function go(path: string) {
+function go(path: string, target: HoveredTarget) {
+  if (!isStarMapOpen.value) return;
+  if (path !== route.path) {
+    setHover(target);
+    launchPath.value = path;
+  }
   toggleStarMap(false);
-  router.push(path);
 }
 
 function isCurrentLocation(world: string, noteSlug?: string): boolean {
@@ -464,7 +501,7 @@ function isCurrentLocation(world: string, noteSlug?: string): boolean {
 }
 
 function handleResize() {
-  if (!dialogRef.value?.open) return;
+  if (!dialogRef.value?.open || dialogPhase.value === 'closing') return;
   measureStageSize();
   drawMap();
   if (hoveredTarget.value) {
@@ -499,6 +536,8 @@ onBeforeUnmount(() => {
     ref="dialogRef"
     class="star-map"
     :data-phase="dialogPhase"
+    :data-launching="launchPath !== null || undefined"
+    :style="launchPath ? { '--crt-delay': `${LAUNCH_FLASH_MS}ms`, '--shutdown-accent': targetAccent } : undefined"
     aria-labelledby="map-title"
     @cancel.prevent="toggleStarMap(false)"
     @close="handleNativeClose"
@@ -508,6 +547,7 @@ onBeforeUnmount(() => {
       ref="panelRef"
       class="map-panel"
       :class="{ 'has-sheen': sheenActive }"
+      @animationend.self="handlePanelAnimationEnd"
       @pointermove="handlePanelPointerMove"
       @pointerleave="handlePanelPointerLeave"
     >
@@ -588,10 +628,12 @@ onBeforeUnmount(() => {
             <span class="astro-deg is-s" aria-hidden="true">180°</span>
             <span class="astro-deg is-w" aria-hidden="true">270°</span>
 
-            <!-- 实时霍曼转移虚线弧（当前位置 → 悬停目的地） -->
+            <!-- Preview from the current location to the selected destination. -->
             <svg
               v-if="routeArc"
+              :key="hoveredTarget?.navId"
               class="route-overlay"
+              :style="{ '--target-color': routeArc.toColor, '--target-accent': targetAccent }"
               :viewBox="`0 0 ${routeArc.w} ${routeArc.h}`"
               aria-hidden="true"
             >
@@ -608,23 +650,22 @@ onBeforeUnmount(() => {
                   <stop offset="100%" :stop-color="routeArc.toColor" stop-opacity="0.96" />
                 </linearGradient>
               </defs>
-              <path
-                class="route-glow"
-                :d="`M ${routeArc.x1} ${routeArc.y1} Q ${routeArc.cx} ${routeArc.cy} ${routeArc.x2} ${routeArc.y2}`"
-                stroke="url(#map-route-grad)"
-              />
-              <path
-                class="route-dash"
-                :d="`M ${routeArc.x1} ${routeArc.y1} Q ${routeArc.cx} ${routeArc.cy} ${routeArc.x2} ${routeArc.y2}`"
-                stroke="url(#map-route-grad)"
-              />
-              <circle
-                class="route-target-ring"
-                :cx="routeArc.x2"
-                :cy="routeArc.y2"
-                r="16"
-                :stroke="routeArc.toColor"
-              />
+              <path class="route-glow" :d="routePath" stroke="url(#map-route-grad)" />
+              <path class="route-dash" :d="routePath" stroke="url(#map-route-grad)" />
+              <g class="route-pulse">
+                <animateMotion :path="routePath" dur="850ms" rotate="auto" fill="freeze" />
+                <path d="M -17 0 L 0 -1.2 L 0 1.2 Z" />
+                <circle r="2.2" />
+              </g>
+              <g :transform="`translate(${routeArc.x2} ${routeArc.y2}) scale(${routeArc.targetScale})`">
+                <g class="route-target">
+                  <path
+                    class="route-target-brackets"
+                    d="M -21 -8 V -14 H -13 M 13 -14 H 21 V -8 M 21 8 V 14 H 13 M -13 14 H -21 V 8"
+                  />
+                  <polygon class="route-target-marker" points="0,-28 -5.5,-19 5.5,-19" />
+                </g>
+              </g>
             </svg>
 
             <!-- 太阳 Sol -->
@@ -680,7 +721,7 @@ onBeforeUnmount(() => {
                   data-nav-id="earth"
                   aria-label="Earth · Home"
                   :aria-current="isCurrentLocation('earth') ? 'location' : undefined"
-                  @click="go('/')"
+                  @click="go(WORLDS.earth.route, earthHoverPayload)"
                   @mouseenter="setHover(earthHoverPayload)"
                   @mouseleave="clearHover('earth')"
                   @focus="setHover(earthHoverPayload)"
@@ -697,7 +738,7 @@ onBeforeUnmount(() => {
                     data-nav-id="moon"
                     aria-label="Luna · Lab"
                     :aria-current="isCurrentLocation('moon') ? 'location' : undefined"
-                    @click="go('/moon')"
+                    @click="go(WORLDS.moon.route, moonHoverPayload)"
                     @mouseenter="setHover(moonHoverPayload)"
                     @mouseleave="clearHover('moon')"
                     @focus="setHover(moonHoverPayload)"
@@ -731,7 +772,7 @@ onBeforeUnmount(() => {
                   data-nav-id="mars"
                   aria-label="Mars · Obsidian Notes"
                   :aria-current="isCurrentLocation('mars') ? 'location' : undefined"
-                  @click="go('/mars')"
+                  @click="go(WORLDS.mars.route, marsHoverPayload)"
                   @mouseenter="setHover(marsHoverPayload)"
                   @mouseleave="clearHover('mars')"
                   @focus="setHover(marsHoverPayload)"
@@ -756,7 +797,7 @@ onBeforeUnmount(() => {
                     :data-nav-id="`note:${note.slug}`"
                     :aria-label="`Featured Note Satellite: ${note.title}`"
                     :aria-current="isCurrentLocation('mars', note.slug) ? 'location' : undefined"
-                    @click="go(`/mars/${note.slug}`)"
+                    @click="go(`/mars/${note.slug}`, makeNoteHoverPayload(note))"
                     @mouseenter="setHover(makeNoteHoverPayload(note))"
                     @mouseleave="clearHover(`note:${note.slug}`)"
                     @focus="setHover(makeNoteHoverPayload(note))"
@@ -797,7 +838,7 @@ onBeforeUnmount(() => {
                   data-nav-id="saturn"
                   aria-label="Saturn · Token Telemetry"
                   :aria-current="isCurrentLocation('saturn') ? 'location' : undefined"
-                  @click="go('/saturn')"
+                  @click="go(WORLDS.saturn.route, saturnHoverPayload)"
                   @mouseenter="setHover(saturnHoverPayload)"
                   @mouseleave="clearHover('saturn')"
                   @focus="setHover(saturnHoverPayload)"
@@ -825,7 +866,7 @@ onBeforeUnmount(() => {
                   data-nav-id="uranus"
                   aria-label="Uranus · About"
                   :aria-current="isCurrentLocation('uranus') ? 'location' : undefined"
-                  @click="go(WORLDS.uranus.route)"
+                  @click="go(WORLDS.uranus.route, uranusHoverPayload)"
                   @mouseenter="setHover(uranusHoverPayload)"
                   @mouseleave="clearHover('uranus')"
                   @focus="setHover(uranusHoverPayload)"
@@ -879,7 +920,7 @@ onBeforeUnmount(() => {
                 'is-active': hoveredTarget?.navId === 'earth',
               }"
               style="--item-accent: #74ceff"
-              @click="go('/')"
+              @click="go(WORLDS.earth.route, earthHoverPayload)"
               @mouseenter="setHover(earthHoverPayload)"
               @mouseleave="clearHover('earth')"
               @focus="setHover(earthHoverPayload)"
@@ -889,7 +930,7 @@ onBeforeUnmount(() => {
               <span class="dir-text">
                 <span class="dir-title-row">
                   <span class="dir-name">Earth</span>
-                  <span class="dir-au">1.00 AU</span>
+                  <span class="dir-au">{{ earthHoverPayload.metric }}</span>
                 </span>
                 <span class="dir-sub">Home · Live Observatory</span>
               </span>
@@ -905,7 +946,7 @@ onBeforeUnmount(() => {
                 'is-active': hoveredTarget?.navId === 'moon',
               }"
               style="--item-accent: #dce6f4"
-              @click="go('/moon')"
+              @click="go(WORLDS.moon.route, moonHoverPayload)"
               @mouseenter="setHover(moonHoverPayload)"
               @mouseleave="clearHover('moon')"
               @focus="setHover(moonHoverPayload)"
@@ -939,7 +980,7 @@ onBeforeUnmount(() => {
                 'is-active': hoveredTarget?.navId === 'mars',
               }"
               style="--item-accent: #ff967b"
-              @click="go('/mars')"
+              @click="go(WORLDS.mars.route, marsHoverPayload)"
               @mouseenter="setHover(marsHoverPayload)"
               @mouseleave="clearHover('mars')"
               @focus="setHover(marsHoverPayload)"
@@ -949,7 +990,7 @@ onBeforeUnmount(() => {
               <span class="dir-text">
                 <span class="dir-title-row">
                   <span class="dir-name">Mars</span>
-                  <span class="dir-au">1.52 AU</span>
+                  <span class="dir-au">{{ marsHoverPayload.metric }}</span>
                 </span>
                 <span class="dir-sub">Obsidian Notes</span>
               </span>
@@ -967,7 +1008,7 @@ onBeforeUnmount(() => {
                   'is-current': isCurrentLocation('mars', note.slug),
                   'is-active': hoveredTarget?.navId === `note:${note.slug}`,
                 }"
-                @click="go(`/mars/${note.slug}`)"
+                @click="go(`/mars/${note.slug}`, makeNoteHoverPayload(note))"
                 @mouseenter="setHover(makeNoteHoverPayload(note))"
                 @mouseleave="clearHover(`note:${note.slug}`)"
                 @focus="setHover(makeNoteHoverPayload(note))"
@@ -989,7 +1030,7 @@ onBeforeUnmount(() => {
                 'is-active': hoveredTarget?.navId === 'saturn',
               }"
               style="--item-accent: #ebd59b"
-              @click="go('/saturn')"
+              @click="go(WORLDS.saturn.route, saturnHoverPayload)"
               @mouseenter="setHover(saturnHoverPayload)"
               @mouseleave="clearHover('saturn')"
               @focus="setHover(saturnHoverPayload)"
@@ -999,7 +1040,7 @@ onBeforeUnmount(() => {
               <span class="dir-text">
                 <span class="dir-title-row">
                   <span class="dir-name">Saturn</span>
-                  <span class="dir-au">9.58 AU</span>
+                  <span class="dir-au">{{ saturnHoverPayload.metric }}</span>
                 </span>
                 <span class="dir-sub">AI Token Telemetry</span>
               </span>
@@ -1013,7 +1054,7 @@ onBeforeUnmount(() => {
               class="dir-card is-uranus-card"
               :class="{ 'is-current': isCurrentLocation('uranus'), 'is-active': hoveredTarget?.navId === 'uranus' }"
               :style="{ '--item-accent': WORLD_COLORS.uranus }"
-              @click="go(WORLDS.uranus.route)"
+              @click="go(WORLDS.uranus.route, uranusHoverPayload)"
               @mouseenter="setHover(uranusHoverPayload)"
               @mouseleave="clearHover('uranus')"
               @focus="setHover(uranusHoverPayload)"
@@ -1038,14 +1079,21 @@ onBeforeUnmount(() => {
       <footer class="map-footer">
         <div v-if="hoveredTarget" class="map-brief" :style="{ '--brief-color': hoveredTarget.color }">
           <i class="brief-dot" aria-hidden="true" />
-          <span class="brief-name">{{ hoveredTarget.label }}</span>
-          <span class="brief-metric">{{ hoveredTarget.metric }}</span>
+          <span v-if="hoveredTarget.navId === currentNavId" class="brief-name">{{ hoveredTarget.label }}</span>
+          <span v-else class="brief-course">
+            {{ currentLocationLabel }}
+            <span class="brief-course-arrow">→</span>
+            {{ hoveredTarget.label }}
+          </span>
+          <span class="brief-metric">
+            {{ hoveredTarget.metric }}<template v-if="!hoveredTarget.isSatellite"> from Sol</template>
+          </span>
           <span class="brief-sep" aria-hidden="true">—</span>
           <span class="brief-summary" :class="{ 'is-cn': hoveredTarget.isChineseSummary }">
             {{ hoveredTarget.summary }}
           </span>
           <span v-if="hoveredTarget.navId === currentNavId" class="brief-tag">Current</span>
-          <span v-else class="brief-tag is-action">Click to launch →</span>
+          <span v-else class="brief-tag is-action">{{ launchPath ? 'Launching' : 'Click to launch →' }}</span>
         </div>
 
         <div v-else class="map-idle-status">
@@ -1096,7 +1144,7 @@ onBeforeUnmount(() => {
 
 .star-map[data-phase="closing"]::backdrop {
   opacity: 0;
-  transition: opacity 320ms ease 40ms;
+  transition: opacity 320ms ease calc(40ms + var(--crt-delay, 0ms));
 }
 
 /* 透出背景星空的导航玻璃（折光与边框色温轻随当前星球 --accent） */
@@ -1157,7 +1205,7 @@ onBeforeUnmount(() => {
   clip-path: none;
   transition: none;
   will-change: transform, opacity, filter;
-  animation: map-tv-shutdown 350ms linear forwards;
+  animation: map-tv-shutdown 350ms linear var(--crt-delay, 0ms) both;
 }
 
 @keyframes map-tv-shutdown {
@@ -1211,15 +1259,15 @@ onBeforeUnmount(() => {
   background: linear-gradient(
     90deg,
     transparent 0%,
-    color-mix(in srgb, var(--accent) 82%, #ffffff) 12%,
+    color-mix(in srgb, var(--shutdown-accent, var(--accent)) 82%, #ffffff) 12%,
     #ffffff 50%,
-    color-mix(in srgb, var(--accent) 82%, #ffffff) 88%,
+    color-mix(in srgb, var(--shutdown-accent, var(--accent)) 82%, #ffffff) 88%,
     transparent 100%
   );
   box-shadow:
     0 0 10px rgba(255, 255, 255, 0.78),
-    0 0 22px color-mix(in srgb, var(--accent) 85%, transparent),
-    0 0 44px color-mix(in srgb, var(--accent) 45%, transparent);
+    0 0 22px color-mix(in srgb, var(--shutdown-accent, var(--accent)) 85%, transparent),
+    0 0 44px color-mix(in srgb, var(--shutdown-accent, var(--accent)) 45%, transparent);
 }
 
 .tv-shutdown-beam::after {
@@ -1235,18 +1283,18 @@ onBeforeUnmount(() => {
   background: radial-gradient(
     circle,
     #ffffff 0%,
-    color-mix(in srgb, var(--accent) 85%, #ffffff) 32%,
-    color-mix(in srgb, var(--accent) 40%, transparent) 62%,
+    color-mix(in srgb, var(--shutdown-accent, var(--accent)) 85%, #ffffff) 32%,
+    color-mix(in srgb, var(--shutdown-accent, var(--accent)) 40%, transparent) 62%,
     transparent 78%
   );
 }
 
 .star-map[data-phase="closing"] .tv-shutdown-beam::before {
-  animation: tv-beam-line 350ms linear forwards;
+  animation: tv-beam-line 350ms linear var(--crt-delay, 0ms) both;
 }
 
 .star-map[data-phase="closing"] .tv-shutdown-beam::after {
-  animation: tv-beam-spark 350ms linear forwards;
+  animation: tv-beam-spark 350ms linear var(--crt-delay, 0ms) both;
 }
 
 @keyframes tv-beam-line {
@@ -1551,29 +1599,51 @@ h2 {
 .route-dash {
   stroke-width: 1.35;
   stroke-dasharray: 4.5 5.5;
-  animation: route-march 1.6s linear infinite;
 }
 
-.route-target-ring {
-  fill: none;
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
+.route-pulse {
+  fill: #fff4e8;
+  filter: drop-shadow(0 0 4px var(--target-color));
+  animation: route-pulse-fade 850ms linear both;
+}
+
+.route-pulse path {
+  fill: var(--target-color);
   opacity: 0.65;
-  animation: target-pulse 2.2s ease-in-out infinite;
 }
 
-@keyframes route-march {
-  to {
-    stroke-dashoffset: -20;
-  }
+.route-target {
+  color: var(--target-color);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 60%, transparent));
+  animation: route-target-lock 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes target-pulse {
-  0%, 100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 0.82;
+.route-target-brackets {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.route-target-marker {
+  fill: color-mix(in srgb, var(--target-accent, var(--accent)) 82%, #eef6ff);
+}
+
+.star-map[data-launching] .route-target {
+  color: #fff0e4;
+  filter: drop-shadow(0 0 7px var(--target-color));
+}
+
+@keyframes route-pulse-fade {
+  0%, 100% { opacity: 0; }
+  13%, 83% { opacity: 1; }
+}
+
+@keyframes route-target-lock {
+  from {
+    opacity: 0;
+    transform: scale(1.36);
   }
 }
 
@@ -1664,6 +1734,7 @@ h2 {
 }
 
 .orbit-body {
+  --body-reveal-delay: calc(105ms + var(--ring-order, 0) * 32ms);
   position: absolute;
   top: 50%;
   left: 50%;
@@ -1671,20 +1742,12 @@ h2 {
   height: 0;
   z-index: 1;
   opacity: 0;
-  scale: 0.62;
   will-change: transform;
 }
 
 .star-map:is([data-phase="open"], [data-phase="closing"]) .orbit-body {
   opacity: 1;
-  scale: 1;
-  transition:
-    scale 400ms cubic-bezier(0.22, 1, 0.36, 1) calc(105ms + var(--ring-order, 0) * 32ms),
-    opacity 300ms ease calc(105ms + var(--ring-order, 0) * 32ms);
-}
-
-.star-map[data-phase="open"] .orbit-sun {
-  transition-delay: 35ms;
+  transition: opacity 300ms ease var(--body-reveal-delay);
 }
 
 .orbit.is-major {
@@ -1696,6 +1759,7 @@ h2 {
 }
 
 .orbit-sun {
+  --body-reveal-delay: 35ms;
   top: 50%;
   left: 50%;
   z-index: 2;
@@ -1727,6 +1791,17 @@ button.map-object {
   pointer-events: auto;
 }
 
+/* A satellite's hit area must leave its parent planet's center reachable. */
+:is(.orbit-moon, .orbit-note) button.map-object {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+}
+
+:is(.orbit-moon, .orbit-note) .map-label {
+  pointer-events: none;
+}
+
 /* 微缩 3D 立体着色行星球体 */
 .map-disc {
   position: relative;
@@ -1734,7 +1809,15 @@ button.map-object {
   height: var(--disc, 9px);
   border-radius: 50%;
   background: radial-gradient(circle at 32% 30%, #ffffff99, var(--body-color, #d3d9e4) 48%, #09111f 100%);
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease;
+  scale: 0.62;
+  transition:
+    scale 400ms cubic-bezier(0.22, 1, 0.36, 1) var(--body-reveal-delay),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease;
+}
+
+.star-map:is([data-phase="open"], [data-phase="closing"]) .map-disc {
+  scale: 1;
 }
 
 .orbit-sun .map-disc {
@@ -1851,22 +1934,15 @@ button.map-object {
   font-size: 11.5px;
 }
 
-/* 当前所在星球的慢转光学定位环 */
+/* Current location stays visible while the target reticle moves. */
 .map-object[aria-current]::before {
   content: "";
   position: absolute;
   width: calc(var(--disc, 12px) + 9px);
   height: calc(var(--disc, 12px) + 9px);
   border-radius: 50%;
-  border: 1px dashed rgba(226, 242, 255, 0.72);
+  border: 1px solid color-mix(in srgb, var(--body-color, var(--accent)) 70%, transparent);
   pointer-events: none;
-  animation: current-reticle-spin 18s linear infinite;
-}
-
-@keyframes current-reticle-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 button.map-object:hover .map-disc,
@@ -1875,9 +1951,6 @@ button.map-object:focus-visible .map-disc {
   transform: scale(1.2);
 }
 
-.map-object[aria-current] .map-disc,
-button.map-object:hover .map-disc,
-button.map-object.is-hovered .map-disc,
 button.map-object:focus-visible .map-disc {
   outline: 1.5px solid #f0f7ff;
   outline-offset: 4px;
@@ -2359,11 +2432,27 @@ button.map-object.is-hovered .map-label {
   color: #fff;
 }
 
+.brief-course {
+  flex-shrink: 0;
+  padding-inline-end: 9px;
+  border-inline-end: 1px solid #a1b7cf50;
+  color: #f1f5fc;
+  font: 11px/1.25 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.brief-course-arrow {
+  margin-inline: 3px;
+  color: var(--brief-color, var(--accent));
+}
+
 .brief-metric {
   flex-shrink: 0;
   font: 10.5px/1.2 var(--mono);
   letter-spacing: 0.06em;
   color: var(--brief-color, var(--accent));
+  text-transform: uppercase;
 }
 
 .brief-sep {
@@ -2438,7 +2527,8 @@ button.map-object.is-hovered .map-label {
   }
 
   .map-epoch,
-  .map-close kbd {
+  .map-close kbd,
+  .brief-tag.is-action {
     display: none;
   }
 }
@@ -2542,10 +2632,12 @@ button.map-object.is-hovered .map-label {
     animation: none;
   }
 
-  .route-dash,
-  .route-target-ring,
-  .map-object[aria-current]::before {
+  .route-target {
     animation: none;
+  }
+
+  .route-pulse {
+    display: none;
   }
 }
 </style>

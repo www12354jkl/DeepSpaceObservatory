@@ -41,7 +41,6 @@ const timelinePoints = ref<TimelinePoint[]>([]);
 const uranusHovered = ref(false);
 const showUranusOverlay = computed(() => currentWorld.value === 'uranus' &&
   sceneReady.value && !isFlying.value && !isStarMapOpen.value);
-const showUranusHudOverlay = computed(() => showUranusOverlay.value && !isHudClean.value);
 let uranusPointerId: number | null = null;
 
 const accentStars = [
@@ -656,7 +655,12 @@ onBeforeUnmount(() => {
     aria-hidden="true"
   />
   <Transition name="uranus-overlay">
-    <div v-if="showUranusHudOverlay && !isDetailView" class="uranus-overlay">
+    <div
+      v-if="showUranusOverlay && !isDetailView"
+      v-show="!isHudClean"
+      class="uranus-overlay"
+      :inert="isHudClean"
+    >
       <template v-for="(moon, index) in profile.satellites" :key="moon.name">
         <component
           :is="moon.href ? 'a' : RouterLink"
@@ -689,8 +693,10 @@ onBeforeUnmount(() => {
   </Transition>
   <Transition name="uranus-overlay">
     <div
-      v-if="showUranusHudOverlay && isDetailView && timelinePoints.length"
+      v-if="showUranusOverlay && isDetailView && timelinePoints.length"
+      v-show="!isHudClean"
       class="uranus-overlay"
+      :inert="isHudClean"
       role="group"
       lang="en"
       aria-label="Uranus ring timeline"
@@ -712,7 +718,7 @@ onBeforeUnmount(() => {
     </div>
   </Transition>
   <Transition name="uranus-overlay">
-    <span v-if="showUranusHudOverlay && isDetailView && uranusHovered" class="uranus-return-hint" aria-hidden="true">
+    <span v-if="showUranusOverlay && !isHudClean && isDetailView && uranusHovered" class="uranus-return-hint" aria-hidden="true">
       Click planet to return
     </span>
   </Transition>
