@@ -1,0 +1,714 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { CometField, type CometKind } from '@/scene/CometField';
+import { SolarEngine } from '@/scene/SolarEngine';
+import { useFlight } from '@/composables/useFlight';
+import { useSolarClock } from '@/composables/useSolarClock';
+
+const starsCanvasRef = ref<HTMLCanvasElement | null>(null);
+const cometCanvasRef = ref<HTMLCanvasElement | null>(null);
+const dustCanvasRef = ref<HTMLCanvasElement | null>(null);
+const starfieldRef = ref<HTMLDivElement | null>(null);
+const accentSkyRef = ref<HTMLDivElement | null>(null);
+const planetCanvasRef = ref<HTMLCanvasElement | null>(null);
+
+const {
+  currentWorld,
+  isFlying,
+  flightMode,
+  isStarMapOpen,
+  sceneReady,
+  setFlying,
+  setTransitAu,
+  triggerArrival,
+  setSceneReady,
+  setSceneError,
+  setEarthDragState,
+} = useFlight();
+const { registerBridge, syncFromEngine, notifyInteraction } = useSolarClock();
+
+const accentStars = [
+  { x: 14, y: 19, size: 2, period: 7.4, delay: -5.7, drift: 0 },
+  { x: 29, y: 30, size: 1.5, period: 9.3, delay: -2.8, drift: 0.72 },
+  { x: 38, y: 11, size: 1.3, period: 0, delay: 0, drift: 0.47 },
+  { x: 45, y: 63, size: 2, period: 8.2, delay: -4.3, drift: 0 },
+  { x: 18, y: 72, size: 1.5, period: 0, delay: 0, drift: 0.86 },
+  { x: 51, y: 35, size: 1.6, period: 11.2, delay: -8.7, drift: 0.45 },
+  { x: 57, y: 19, size: 1.5, period: 0, delay: 0, drift: 0.61 },
+  { x: 68, y: 12, size: 1.8, period: 8.8, delay: -1.7, drift: 0 },
+  { x: 35, y: 77, size: 1.7, period: 9.7, delay: -5.2, drift: 0.96 },
+];
+
+// Pin the clusters to the open sky between the title and the Milky Way.
+const clusteredStars = [
+  [0.15, 0.082, 0.98], [0.21, 0.245, 0.93],
+
+  [0.431, 0.268, 0.82], [0.445, 0.292, 0.68], [0.464, 0.257, 0.79],
+  [0.474, 0.315, 0.67], [0.483, 0.281, 0.85], [0.498, 0.297, 0.75],
+
+  [0.533, 0.329, 0.64], [0.552, 0.352, 0.86], [0.561, 0.312, 0.81],
+  [0.557, 0.369, 0.69], [0.588, 0.396, 0.83], [0.608, 0.415, 0.69],
+
+  [0.429, 0.543, 0.74], [0.448, 0.565, 0.71], [0.457, 0.539, 0.86],
+  [0.484, 0.578, 0.81], [0.494, 0.601, 0.64], [0.506, 0.581, 0.69], [0.534, 0.629, 0.79],
+
+  [0.368, 0.721, 0.75], [0.381, 0.711, 0.66], [0.395, 0.733, 0.89],
+  [0.416, 0.695, 0.76], [0.449, 0.731, 0.69], [0.468, 0.759, 0.82], [0.482, 0.746, 0.72],
+].map(([x, y, brightness]) => ({ x, y, brightness }));
+
+const pointerMotion = window.matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
+const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+interface StarLayer {
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
+  count: number;
+  radius: number;
+  radiusRange: number;
+  opacity: number;
+  opacityRange: number;
+  points: { x: number; y: number; brightness: number }[];
+}
+
+let starLayers: StarLayer[] = [];
+let engine: SolarEngine | null = null;
+let cometField: CometField | null = null;
+let previousTint = -1;
+let isDraggingEarth = false;
+let previousPointer: { x: number; y: number; time: number } | undefined;
+let tailTimer: number | undefined;
+
+// 星际飞行分层失重惯性 + 鼠标深空四层微视差（纯单向阻尼跟随，静止后自动停止计算）
+const inertia = {
+  initialized: false,
+  targetBlend: 0,
+  targetVel: 0,
+  galaxyBlend: 0,
+  starsBlend: 0,
+  dustBlend: 0,
+  bank: 0,
+  surge: 0,
+  targetCursorX: 0,
+  targetCursorY: 0,
+  galaxyCursorX: 0,
+  galaxyCursorY: 0,
+  starsCursorX: 0,
+  starsCursorY: 0,
+  dustCursorX: 0,
+  dustCursorY: 0,
+};
+let inertiaRafId: number | null = null;
+let inertiaPrevTime: number | undefined;
+
+function applyInertiaCssVars() {
+  const style = starfieldRef.value?.style;
+  if (!style) return;
+  const gPan = 0.5 - inertia.galaxyBlend;
+  const sPan = 0.5 - inertia.starsBlend;
+  const dPan = 0.5 - inertia.dustBlend;
+  const gLift = -Math.sin(Math.PI * inertia.galaxyBlend);
+  const sLift = -Math.sin(Math.PI * inertia.starsBlend);
+  const dLift = -Math.sin(Math.PI * inertia.dustBlend);
+
+  style.setProperty('--galaxy-pan', gPan.toFixed(5));
+  style.setProperty('--galaxy-lift', gLift.toFixed(5));
+  style.setProperty('--galaxy-progress', inertia.galaxyBlend.toFixed(5));
+  style.setProperty('--stars-pan', sPan.toFixed(5));
+  style.setProperty('--stars-lift', sLift.toFixed(5));
+  style.setProperty('--dust-pan', dPan.toFixed(5));
+  style.setProperty('--dust-lift', dLift.toFixed(5));
+  style.setProperty('--flight-bank', `${inertia.bank.toFixed(4)}deg`);
+  style.setProperty('--flight-surge', inertia.surge.toFixed(5));
+  style.setProperty('--galaxy-cursor-x', `${(inertia.galaxyCursorX * 7).toFixed(2)}px`);
+  style.setProperty('--galaxy-cursor-y', `${(inertia.galaxyCursorY * 5).toFixed(2)}px`);
+  style.setProperty('--stars-cursor-x', `${(inertia.starsCursorX * 11).toFixed(2)}px`);
+  style.setProperty('--stars-cursor-y', `${(inertia.starsCursorY * 8).toFixed(2)}px`);
+  style.setProperty('--dust-cursor-x', `${(inertia.dustCursorX * 25).toFixed(2)}px`);
+  style.setProperty('--dust-cursor-y', `${(inertia.dustCursorY * 18).toFixed(2)}px`);
+}
+
+function stopInertiaLoop() {
+  if (inertiaRafId !== null) {
+    window.cancelAnimationFrame(inertiaRafId);
+    inertiaRafId = null;
+  }
+  inertiaPrevTime = undefined;
+}
+
+function snapInertiaToTarget() {
+  stopInertiaLoop();
+  inertia.galaxyBlend = inertia.targetBlend;
+  inertia.starsBlend = inertia.targetBlend;
+  inertia.dustBlend = inertia.targetBlend;
+  inertia.bank = 0;
+  inertia.surge = 0;
+  if (reducedMotionQuery.matches) {
+    inertia.targetCursorX = 0;
+    inertia.targetCursorY = 0;
+  }
+  inertia.galaxyCursorX = inertia.targetCursorX;
+  inertia.galaxyCursorY = inertia.targetCursorY;
+  inertia.starsCursorX = inertia.targetCursorX;
+  inertia.starsCursorY = inertia.targetCursorY;
+  inertia.dustCursorX = inertia.targetCursorX;
+  inertia.dustCursorY = inertia.targetCursorY;
+  applyInertiaCssVars();
+}
+
+function isInertiaSettled(): boolean {
+  return (
+    Math.abs(inertia.targetVel) < 0.0005 &&
+    Math.abs(inertia.targetBlend - inertia.galaxyBlend) < 0.00025 &&
+    Math.abs(inertia.targetBlend - inertia.starsBlend) < 0.00025 &&
+    Math.abs(inertia.targetBlend - inertia.dustBlend) < 0.00025 &&
+    Math.abs(inertia.bank) < 0.002 &&
+    Math.abs(inertia.surge) < 0.0004 &&
+    Math.abs(inertia.targetCursorX - inertia.galaxyCursorX) < 0.001 &&
+    Math.abs(inertia.targetCursorY - inertia.galaxyCursorY) < 0.001 &&
+    Math.abs(inertia.targetCursorX - inertia.starsCursorX) < 0.001 &&
+    Math.abs(inertia.targetCursorY - inertia.starsCursorY) < 0.001 &&
+    Math.abs(inertia.targetCursorX - inertia.dustCursorX) < 0.001 &&
+    Math.abs(inertia.targetCursorY - inertia.dustCursorY) < 0.001
+  );
+}
+
+function ensureInertiaLoop() {
+  if (reducedMotionQuery.matches) {
+    snapInertiaToTarget();
+    return;
+  }
+  if (!isInertiaSettled() && inertiaRafId === null) {
+    inertiaPrevTime = undefined;
+    inertiaRafId = window.requestAnimationFrame(stepInertia);
+  }
+}
+
+function stepInertia(now: number) {
+  inertiaRafId = null;
+  if (reducedMotionQuery.matches) {
+    snapInertiaToTarget();
+    return;
+  }
+
+  const dt = inertiaPrevTime === undefined ? 0.016 : Math.min((now - inertiaPrevTime) / 1000, 0.05);
+  inertiaPrevTime = now;
+
+  // 归一化飞行速度（常规巡航峰值约 ±1，折跃限幅 ±1.35，避免过度晃动）
+  const vNorm = Math.max(-1.35, Math.min(1.35, inertia.targetVel / 0.7));
+  const targetBank = vNorm * 0.62;
+  const targetSurge = Math.min(1, Math.abs(vNorm));
+
+  const damp = (tau: number) => 1 - Math.exp(-dt / tau);
+  inertia.galaxyBlend += (inertia.targetBlend - inertia.galaxyBlend) * damp(0.09);
+  inertia.starsBlend += (inertia.targetBlend - inertia.starsBlend) * damp(0.17);
+  inertia.dustBlend += (inertia.targetBlend - inertia.dustBlend) * damp(0.30);
+  inertia.bank += (targetBank - inertia.bank) * damp(0.22);
+  inertia.surge += (targetSurge - inertia.surge) * damp(0.24);
+
+  const gcDamp = damp(0.22);
+  const scDamp = damp(0.18);
+  const dcDamp = damp(0.14);
+  inertia.galaxyCursorX += (inertia.targetCursorX - inertia.galaxyCursorX) * gcDamp;
+  inertia.galaxyCursorY += (inertia.targetCursorY - inertia.galaxyCursorY) * gcDamp;
+  inertia.starsCursorX += (inertia.targetCursorX - inertia.starsCursorX) * scDamp;
+  inertia.starsCursorY += (inertia.targetCursorY - inertia.starsCursorY) * scDamp;
+  inertia.dustCursorX += (inertia.targetCursorX - inertia.dustCursorX) * dcDamp;
+  inertia.dustCursorY += (inertia.targetCursorY - inertia.dustCursorY) * dcDamp;
+
+  if (isInertiaSettled()) {
+    snapInertiaToTarget();
+    return;
+  }
+
+  applyInertiaCssVars();
+  inertiaRafId = window.requestAnimationFrame(stepInertia);
+}
+
+function updateBackgroundInertia(marsBlend: number, marsVelocity: number) {
+  inertia.targetBlend = marsBlend;
+  inertia.targetVel = marsVelocity;
+  if (!inertia.initialized || reducedMotionQuery.matches) {
+    inertia.initialized = true;
+    snapInertiaToTarget();
+    return;
+  }
+  ensureInertiaLoop();
+}
+
+function syncCometPause() {
+  cometField?.setPaused(
+    !sceneReady.value || isFlying.value || isStarMapOpen.value || document.hidden,
+  );
+}
+
+function handleReducedMotionChange() {
+  if (reducedMotionQuery.matches) {
+    snapInertiaToTarget();
+  }
+  cometField?.setReducedMotion(reducedMotionQuery.matches);
+}
+
+function handleVisibilityChange() {
+  syncCometPause();
+}
+
+function paintStars(layer: StarLayer) {
+  const { context } = layer;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  context.clearRect(0, 0, w + 1, h + 1);
+  for (const { x, y, brightness } of layer.points) {
+    const px = x * w;
+    const py = y * h;
+    const opacity = layer.opacity + brightness ** 3 * layer.opacityRange;
+    const radius = layer.radius + brightness ** 4 * layer.radiusRange;
+    context.fillStyle = `rgba(192, 215, 255, ${opacity})`;
+    context.beginPath();
+    context.arc(px, py, radius, 0, 2 * Math.PI);
+    context.fill();
+  }
+}
+
+function drawStarLayers() {
+  const ratio = Math.min(window.devicePixelRatio, 2);
+  for (const layer of starLayers) {
+    layer.canvas.width = Math.round(window.innerWidth * ratio);
+    layer.canvas.height = Math.round(window.innerHeight * ratio);
+    layer.context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    paintStars(layer);
+  }
+}
+
+function handleResize() {
+  drawStarLayers();
+  cometField?.resize(window.innerWidth, window.innerHeight);
+  engine?.resize(window.innerWidth, window.innerHeight);
+}
+
+const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, dialog';
+
+function handlePointerDown(event: PointerEvent) {
+  if (event.button !== 0 || !engine) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest(UI_SELECTOR)) return;
+  if (engine.handlePointerDown(event.clientX, event.clientY)) {
+    isDraggingEarth = true;
+    previousPointer = undefined;
+    window.clearTimeout(tailTimer);
+    accentSkyRef.value?.style.removeProperty('--tail-opacity');
+    setEarthDragState('active');
+    notifyInteraction(true);
+  }
+}
+
+function updatePointerStars(event: PointerEvent) {
+  const style = accentSkyRef.value?.style;
+  if (!style) return;
+
+  const nx = 0.5 - event.clientX / window.innerWidth;
+  const ny = 0.5 - event.clientY / window.innerHeight;
+  inertia.targetCursorX = nx;
+  inertia.targetCursorY = ny;
+  ensureInertiaLoop();
+
+  // 呼吸亮星叠加在 .accent-sky 之上，额外走一小段更近景的视差与微尾迹
+  const x = nx * 12;
+  const y = ny * 9;
+  style.setProperty('--cursor-x', `${x}px`);
+  style.setProperty('--cursor-y', `${y}px`);
+
+  if (previousPointer) {
+    const dx = previousPointer.x - x;
+    const dy = previousPointer.y - y;
+    const distance = Math.hypot(dx, dy);
+    if (distance > 0.03) {
+      const elapsed = Math.max(event.timeStamp - previousPointer.time, 12);
+      const intensity = Math.min(1, 34 * distance / elapsed);
+      style.setProperty('--tail-angle', `${Math.atan2(dy, dx)}rad`);
+      style.setProperty('--tail-length', `${8 + intensity * 20}px`);
+      style.setProperty('--tail-opacity', String(0.3 + intensity * 0.52));
+      window.clearTimeout(tailTimer);
+      tailTimer = window.setTimeout(() => style.removeProperty('--tail-opacity'), 115);
+    }
+  }
+  previousPointer = { x, y, time: event.timeStamp };
+}
+
+function handlePointerMove(event: PointerEvent) {
+  if (
+    event.pointerType === 'mouse' &&
+    pointerMotion.matches &&
+    !isStarMapOpen.value &&
+    !isFlying.value &&
+    !isDraggingEarth
+  ) {
+    updatePointerStars(event);
+  }
+  if (!engine) return;
+  const target = event.target as HTMLElement | null;
+  const isOverUi = Boolean(target?.closest(UI_SELECTOR));
+  engine.handlePointerMove(event.clientX, event.clientY, isOverUi);
+  if (isDraggingEarth) notifyInteraction(true);
+}
+
+function resetPointerDrift() {
+  previousPointer = undefined;
+  window.clearTimeout(tailTimer);
+  accentSkyRef.value?.style.removeProperty('--cursor-x');
+  accentSkyRef.value?.style.removeProperty('--cursor-y');
+  accentSkyRef.value?.style.removeProperty('--tail-opacity');
+  inertia.targetCursorX = 0;
+  inertia.targetCursorY = 0;
+  ensureInertiaLoop();
+}
+
+function handlePointerUp(event: PointerEvent) {
+  if (!engine || !isDraggingEarth) return;
+  isDraggingEarth = false;
+  previousPointer = undefined;
+  notifyInteraction(false);
+  engine.handlePointerUp(event.clientX, event.clientY);
+}
+
+function handlePointerCancel() {
+  if (!engine || !isDraggingEarth) return;
+  isDraggingEarth = false;
+  previousPointer = undefined;
+  notifyInteraction(false);
+  engine.handlePointerUp();
+  setEarthDragState('');
+}
+
+onMounted(() => {
+  if (starsCanvasRef.value && dustCanvasRef.value) {
+    const configs = [
+      { canvas: starsCanvasRef.value, count: 310, radius: 0.25, radiusRange: 0.82, opacity: 0.07, opacityRange: 0.67 },
+      { canvas: dustCanvasRef.value, count: 32, radius: 0.58, radiusRange: 1.18, opacity: 0.18, opacityRange: 0.52 },
+    ];
+    starLayers = configs.map((cfg) => {
+      const points = Array.from({ length: cfg.count }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        brightness: Math.random(),
+      }));
+      if (cfg.canvas === starsCanvasRef.value) points.push(...clusteredStars);
+      return { ...cfg, context: cfg.canvas.getContext('2d')!, points };
+    });
+    drawStarLayers();
+  }
+
+  if (cometCanvasRef.value) {
+    cometField = new CometField(
+      cometCanvasRef.value,
+      currentWorld.value,
+      reducedMotionQuery.matches,
+      true,
+    );
+    if (import.meta.env.DEV) {
+      (window as Window & { __spawnComet?: (kind?: CometKind) => void }).__spawnComet = (kind) =>
+        cometField?.spawn(kind);
+    }
+  }
+
+  if (!planetCanvasRef.value) return;
+  engine = new SolarEngine({
+    onReady: () => {
+      setSceneReady(true);
+      setSceneError(null);
+      syncCometPause();
+    },
+    onError: (error) => {
+      console.error(error);
+      setSceneError('星球加载失败，请检查浏览器 WebGL 支持与贴图资源。');
+    },
+    onTelemetry: (t) => {
+      if (t.marsBlend !== previousTint && (!t.flying || Math.abs(t.marsBlend - previousTint) > 0.0005)) {
+        document.documentElement.style.setProperty('--mars-tint', `${(t.marsBlend * 100).toFixed(2)}%`);
+        document.documentElement.style.setProperty('--flight-progress', t.marsBlend.toFixed(4));
+        previousTint = t.marsBlend;
+      }
+      updateBackgroundInertia(t.marsBlend, t.marsVelocity);
+      if (t.flying) {
+        document.documentElement.style.setProperty('--plate-fly-opacity', t.plateOpacity.toFixed(3));
+        setTransitAu(t.au);
+      } else {
+        document.documentElement.style.removeProperty('--plate-fly-opacity');
+      }
+      syncFromEngine(
+        t.solarHour,
+        t.solarMode,
+        t.facingLongitude,
+        t.subsolarLongitude,
+        t.facingPhase,
+      );
+    },
+    onArrived: (world) => {
+      triggerArrival(world);
+    },
+    onEarthHoverChange: (hovering) => {
+      if (!isDraggingEarth) {
+        setEarthDragState(hovering ? 'ready' : '');
+      }
+    },
+  });
+
+  registerBridge({
+    setManualHour: (hour) => engine?.setSolarHourManual(hour),
+    setMode: (mode) => engine?.setSolarMode(mode),
+  });
+
+  void engine.mount(planetCanvasRef.value, currentWorld.value);
+  window.addEventListener('resize', handleResize);
+  window.addEventListener('pointerdown', handlePointerDown);
+  window.addEventListener('pointermove', handlePointerMove);
+  window.addEventListener('pointerup', handlePointerUp);
+  window.addEventListener('pointercancel', handlePointerCancel);
+  document.documentElement.addEventListener('pointerleave', resetPointerDrift);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  pointerMotion.addEventListener('change', resetPointerDrift);
+  reducedMotionQuery.addEventListener('change', handleReducedMotionChange);
+});
+
+watch(currentWorld, (next) => {
+  cometField?.setWorld(next);
+  if (!engine) return;
+  const startedFlying = engine.flyTo(next, { mode: flightMode.value });
+  setFlying(startedFlying);
+});
+
+watch(isStarMapOpen, (open) => {
+  engine?.setInteractiveBlocked(open);
+  if (open) resetPointerDrift();
+  syncCometPause();
+});
+
+watch(isFlying, (flying) => {
+  if (flying) resetPointerDrift();
+  syncCometPause();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize);
+  window.removeEventListener('pointerdown', handlePointerDown);
+  window.removeEventListener('pointermove', handlePointerMove);
+  window.removeEventListener('pointerup', handlePointerUp);
+  window.removeEventListener('pointercancel', handlePointerCancel);
+  document.documentElement.removeEventListener('pointerleave', resetPointerDrift);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  pointerMotion.removeEventListener('change', resetPointerDrift);
+  reducedMotionQuery.removeEventListener('change', handleReducedMotionChange);
+  stopInertiaLoop();
+  inertia.initialized = false;
+  inertia.targetCursorX = 0;
+  inertia.targetCursorY = 0;
+  previousPointer = undefined;
+  window.clearTimeout(tailTimer);
+  accentSkyRef.value?.style.removeProperty('--cursor-x');
+  accentSkyRef.value?.style.removeProperty('--cursor-y');
+  accentSkyRef.value?.style.removeProperty('--tail-opacity');
+  if (import.meta.env.DEV) {
+    delete (window as Window & { __spawnComet?: (kind?: CometKind) => void }).__spawnComet;
+  }
+  cometField?.dispose();
+  cometField = null;
+  registerBridge(null);
+  engine?.dispose();
+  engine = null;
+});
+</script>
+
+<template>
+  <div ref="starfieldRef" class="starfield" aria-hidden="true">
+    <img class="layer-galaxy" src="/textures/deep-sky.webp" alt="" fetchpriority="high" />
+    <div class="layer-galaxy-veil" />
+    <canvas ref="starsCanvasRef" class="layer-stars" />
+    <canvas ref="cometCanvasRef" class="layer-comets" />
+    <canvas ref="dustCanvasRef" class="layer-dust" />
+    <div ref="accentSkyRef" class="accent-sky" :class="{ 'is-flying': isFlying }">
+      <span
+        v-for="star in accentStars"
+        :key="`${star.x}-${star.y}`"
+        class="accent-star"
+        :class="{ 'is-twinkling': star.period > 0, 'has-drift': star.drift > 0 }"
+        :style="{
+          left: `${star.x}%`, top: `${star.y}%`,
+          '--star-size': `${star.size}px`, '--period': `${star.period}s`,
+          '--delay': `${star.delay}s`, '--drift': star.drift,
+        }"
+      />
+    </div>
+  </div>
+  <canvas
+    ref="planetCanvasRef"
+    class="space-canvas"
+    :class="{ 'is-dimmed': isStarMapOpen }"
+    aria-hidden="true"
+  />
+</template>
+
+<style scoped>
+.starfield,
+.space-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.starfield {
+  overflow: hidden;
+}
+
+.starfield canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.layer-galaxy {
+  position: absolute;
+  inset: -5%;
+  width: 110%;
+  height: 110%;
+  object-fit: cover;
+  object-position: center;
+  opacity: calc(0.94 - var(--galaxy-progress, 0) * 0.14);
+  transform:
+    translate3d(
+      calc(var(--galaxy-pan, 0.5) * min(2.4vw, 26px) + var(--galaxy-cursor-x, 0px)),
+      calc(var(--galaxy-lift, 0) * 3px + var(--galaxy-cursor-y, 0px)),
+      0
+    )
+    rotate(calc(var(--galaxy-progress, 0) * -2.8deg + var(--flight-bank, 0deg) * 0.45))
+    scale(calc(1 + var(--galaxy-progress, 0) * 0.035 + var(--flight-surge, 0) * 0.008));
+}
+
+.layer-galaxy-veil {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 64% 52%, rgba(92, 38, 22, 0.28), transparent 62%),
+    radial-gradient(ellipse at 32% 66%, rgba(12, 8, 12, 0.34), transparent 58%);
+  opacity: var(--flight-progress, 0);
+}
+
+.layer-stars,
+.layer-comets,
+.accent-sky {
+  transform: translate3d(
+      calc(var(--stars-pan, 0.5) * min(7vw, 48px) + var(--stars-cursor-x, 0px)),
+      calc(var(--stars-lift, 0) * 8px + var(--stars-cursor-y, 0px)),
+      0
+    )
+    rotate(var(--flight-bank, 0deg))
+    scale(calc(1.1 + var(--flight-surge, 0) * 0.016));
+}
+
+.accent-sky {
+  position: absolute;
+  inset: 0;
+  transition: opacity 280ms ease;
+}
+
+.accent-sky.is-flying {
+  opacity: 0.45;
+}
+
+.accent-star {
+  position: absolute;
+  transform: translate3d(calc(var(--cursor-x, 0px) * var(--drift)), calc(var(--cursor-y, 0px) * var(--drift)), 0);
+  transition: transform 420ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.accent-star::before {
+  content: '';
+  display: block;
+  width: var(--star-size);
+  height: var(--star-size);
+  border-radius: 50%;
+  background: color-mix(in srgb, #f2f7ff 70%, var(--accent));
+  box-shadow: 0 0 6px 1px color-mix(in srgb, var(--accent) 40%, transparent);
+  opacity: 0.38;
+  transition: background-color 480ms ease, box-shadow 480ms ease;
+}
+
+.accent-star.has-drift::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(var(--tail-length, 0px) * var(--drift));
+  height: 1.25px;
+  border-radius: 50%;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, #f2f7ff 72%, var(--accent)),
+    color-mix(in srgb, var(--accent) 44%, transparent) 42%,
+    transparent
+  );
+  opacity: var(--tail-opacity, 0);
+  transform-origin: left center;
+  transform: translateY(-50%) rotate(var(--tail-angle, 0rad));
+  transition: opacity 240ms ease-out;
+}
+
+.is-twinkling::before {
+  animation: faint-glimmer var(--period) ease-in-out var(--delay) infinite;
+}
+
+@keyframes faint-glimmer {
+  0%, 63%, 100% { opacity: 0.16; }
+  81% { opacity: 0.68; }
+}
+
+.layer-dust {
+  transform: translate3d(
+      calc(var(--dust-pan, 0.5) * min(28vw, 180px) + var(--dust-cursor-x, 0px)),
+      calc(var(--dust-lift, 0) * 28px + var(--dust-cursor-y, 0px)),
+      0
+    )
+    rotate(calc(var(--flight-bank, 0deg) * 1.35))
+    scale(calc(1 + var(--flight-surge, 0) * 0.032));
+}
+
+.space-canvas {
+  transition: opacity 240ms ease;
+}
+
+.space-canvas.is-dimmed {
+  opacity: 0.16;
+}
+
+@media (max-width: 760px) {
+  .layer-galaxy {
+    object-position: 56% center;
+    opacity: 0.82;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layer-galaxy {
+    transform: none;
+  }
+  .layer-stars,
+  .layer-comets,
+  .accent-sky {
+    transform: scale(1.1);
+  }
+  .accent-star {
+    transform: none;
+    transition: none;
+  }
+  .is-twinkling::before {
+    animation: none;
+  }
+  .accent-star.has-drift::after {
+    display: none;
+  }
+  .layer-dust {
+    transform: none;
+  }
+}
+</style>

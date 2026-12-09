@@ -1,0 +1,55 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(
+      ellipse at 72% 46%,
+      color-mix(in srgb, rgba(28, 62, 108, 0.24), rgba(112, 46, 28, 0.22) var(--mars-tint, 0%)),
+      transparent 56%
+    ),
+    radial-gradient(ellipse at 67% 20%, var(--bg-glow), var(--bg-deep) 68%);
+  color: var(--text-primary);
+  font: 15px/1.6 var(--font-ui);
+  font-feature-settings: 'kern' 1, 'liga' 1;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  color: #fff;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 3px;
+}

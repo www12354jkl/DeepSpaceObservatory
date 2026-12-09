@@ -1,0 +1,31 @@
+:root {
+  color-scheme: dark;
+
+  --bg-deep: #04070e;
+  --bg-glow: #101827;
+  --text-primary: #f1f4fa;
+  --text-muted: #9aa8ba;
+  --text-subtle: #6e7f94;
+  --line-soft: #7187a35c;
+
+  --accent: #a8d9ff;
+  --gutter: clamp(24px, 7vw, 112px);
+
+  /* 大标题、抵达仪式与星图主标题：优雅复古天文星图衬线体 */
+  --font-display: 'Cormorant Garamond', Georgia, 'Songti SC', 'Noto Serif SC', SimSun, serif;
+  /* 全局 UI 壳子、导航、星图标签与英文小字：清晰锐利的编辑衬线体 */
+  --font-ui: 'Newsreader', Georgia, 'Songti SC', 'Noto Serif SC', serif;
+  /* 中文文章、精选笔记与个人简介专用阅读栈 */
+  --font-article: 'Newsreader', 'Songti SC', 'Noto Serif SC', 'PingFang SC', 'Microsoft YaHei', serif;
+  /* 极少量精确数值读数与快捷键等宽栈 */
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* 兼容旧变量别名 */
+  --serif: var(--font-display);
+  --sans: var(--font-ui);
+}
+
+:root[data-planet="earth"] { --accent: #a8d9ff; }
+:root[data-planet="moon"] { --accent: #d9e4f2; }
+:root[data-planet="mars"] { --accent: #ffc0a7; }
+:root[data-planet="saturn"] { --accent: #eed59b; }
