@@ -674,11 +674,11 @@ onBeforeUnmount(() => {
 }
 
 .space-canvas {
-  transition: opacity 240ms ease;
+  transition: opacity 380ms ease;
 }
 
 .space-canvas.is-dimmed {
-  opacity: 0.16;
+  opacity: 0.52;
 }
 
 @media (max-width: 760px) {

@@ -160,8 +160,23 @@ const plateCatalogText = computed(() => {
   user-select: none;
 }
 
+.page-shell > header.shell-fg,
+.page-shell > main.shell-fg,
+.page-shell > footer.shell-fg {
+  transition: opacity 240ms ease;
+}
+
 .page-shell.is-map-open .shell-fg {
-  visibility: hidden;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-shell > header.shell-fg,
+  .page-shell > main.shell-fg,
+  .page-shell > footer.shell-fg {
+    transition: none;
+  }
 }
 
 .content-slot {
