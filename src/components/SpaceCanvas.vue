@@ -7,6 +7,7 @@ import { useFlight } from '@/composables/useFlight';
 import { useSolarClock } from '@/composables/useSolarClock';
 import { useOrbitalView } from '@/composables/useOrbitalView';
 import { useUranusTimeline } from '@/composables/useUranusTimeline';
+import { useHud } from '@/composables/useHud';
 import { profile } from '@/data/profile';
 
 const starsCanvasRef = ref<HTMLCanvasElement | null>(null);
@@ -33,11 +34,14 @@ const {
 const { registerBridge, syncFromEngine, notifyInteraction } = useSolarClock();
 const { toggleDetail } = useOrbitalView();
 const { selectedMilestone, selectMilestone } = useUranusTimeline();
+const { hudMode, publishHudFrame, setHudPointer } = useHud();
+const isHudClean = computed(() => hudMode.value === 'clean');
 const satellitePoints = ref<ScreenPoint[]>([]);
 const timelinePoints = ref<TimelinePoint[]>([]);
 const uranusHovered = ref(false);
 const showUranusOverlay = computed(() => currentWorld.value === 'uranus' &&
   sceneReady.value && !isFlying.value && !isStarMapOpen.value);
+const showUranusHudOverlay = computed(() => showUranusOverlay.value && !isHudClean.value);
 let uranusPointerId: number | null = null;
 
 const accentStars = [
@@ -332,6 +336,7 @@ function updatePointerStars(event: PointerEvent) {
 
   const nx = 0.5 - event.clientX / window.innerWidth;
   const ny = 0.5 - event.clientY / window.innerHeight;
+  setHudPointer(nx, ny);
   if (isDetailView.value) engine?.setUranusDetailPointer(-2 * nx, -2 * ny);
   inertia.targetCursorX = nx;
   inertia.targetCursorY = ny;
@@ -379,6 +384,8 @@ function handlePointerMove(event: PointerEvent) {
 }
 
 function resetPointerDrift() {
+  setHudPointer(0, 0);
+  engine?.clearHover();
   engine?.setUranusDetailPointer();
   previousPointer = undefined;
   window.clearTimeout(tailTimer);
@@ -491,6 +498,18 @@ onMounted(() => {
         t.subsolarLongitude,
         t.facingPhase,
       );
+      publishHudFrame({
+        flying: t.flying,
+        warpFactor: t.warpFactor,
+        speedNorm: t.speedNorm,
+        rollDeg: t.rollDeg,
+        au: t.au,
+        deltaAu: t.deltaAu,
+        etaSec: t.etaSec,
+        headingDeg: t.headingDeg,
+        bearings: t.bearings,
+        lockedPlanet: t.lockedPlanet,
+      });
     },
     onArrived: (world) => {
       triggerArrival(world);
@@ -555,6 +574,10 @@ watch([showUranusOverlay, isDetailView], ([visible, detail]) => {
   if (!visible || detail) satellitePoints.value = [];
 }, { flush: 'sync' });
 
+watch(isHudClean, (clean) => {
+  if (clean) pauseSatellites(false);
+});
+
 watch(isStarMapOpen, (open) => {
   engine?.setInteractiveBlocked(open);
   if (open) {
@@ -583,6 +606,7 @@ onBeforeUnmount(() => {
   pointerMotion.removeEventListener('change', resetPointerDrift);
   reducedMotionQuery.removeEventListener('change', handleReducedMotionChange);
   stopInertiaLoop();
+  setHudPointer(0, 0);
   inertia.initialized = false;
   inertia.targetCursorX = 0;
   inertia.targetCursorY = 0;
@@ -631,60 +655,64 @@ onBeforeUnmount(() => {
     :class="{ 'is-dimmed': isStarMapOpen }"
     aria-hidden="true"
   />
-  <div v-if="showUranusOverlay && !isDetailView" class="uranus-overlay">
-    <template v-for="(moon, index) in profile.satellites" :key="moon.name">
-      <component
-        :is="moon.href ? 'a' : RouterLink"
-        v-if="satellitePoints[index]?.visible"
-        v-bind="moon.href
-          ? { href: moon.href, target: moon.signal === 'GitHub' ? '_blank' : undefined, rel: 'noreferrer' }
-          : { to: { path: '/uranus/profile', hash: moon.hash } }"
-        class="uranus-satellite"
-        :aria-label="`${moon.name} · ${moon.signal}`"
-        :style="{
-          left: satellitePoints[index]!.x + 'px',
-          top: satellitePoints[index]!.y + 'px',
-          '--moon-target': Math.max(22, Math.round(satellitePoints[index]!.diameter + 8)) + 'px',
-        }"
-        @mouseenter="pauseSatellites(true)"
-        @mouseleave="pauseSatellites(false)"
-        @focus="pauseSatellites(true)"
-        @blur="pauseSatellites(false)"
-      >
-        <span class="uranus-satellite-target" aria-hidden="true" />
-        <Transition name="uranus-label" mode="out-in">
-          <span :key="satellitePoints[index]!.side" class="uranus-satellite-label" :class="`is-${satellitePoints[index]!.side}`">
-            <strong>{{ moon.name }}</strong> · {{ moon.signal }}
-          </span>
-        </Transition>
-      </component>
-    </template>
-    <p class="uranus-tilt">Axial tilt 97.77° <span>· Click to enter · Drag to spin</span></p>
-  </div>
-  <div
-    v-if="showUranusOverlay && isDetailView && timelinePoints.length"
-    class="uranus-overlay"
-    role="group"
-    lang="en"
-    aria-label="Uranus ring timeline"
-  >
-    <template v-for="(milestone, index) in profile.trajectory" :key="milestone.year">
-      <button
-        v-if="timelinePoints[index]"
-        type="button"
-        class="uranus-milestone"
-        :aria-label="`${milestone.year}: ${milestone.entry}`"
-        :aria-pressed="index === selectedMilestone"
-        :aria-controls="`uranus-year-${milestone.year}`"
-        :style="{ left: `${timelinePoints[index].x}px`, top: `${timelinePoints[index].y}px` }"
-        @click="selectMilestone(index, true)"
-      >
-        {{ milestone.year }}
-      </button>
-    </template>
-  </div>
   <Transition name="uranus-overlay">
-    <span v-if="showUranusOverlay && isDetailView && uranusHovered" class="uranus-return-hint" aria-hidden="true">
+    <div v-if="showUranusHudOverlay && !isDetailView" class="uranus-overlay">
+      <template v-for="(moon, index) in profile.satellites" :key="moon.name">
+        <component
+          :is="moon.href ? 'a' : RouterLink"
+          v-if="satellitePoints[index]?.visible"
+          v-bind="moon.href
+            ? { href: moon.href, target: moon.signal === 'GitHub' ? '_blank' : undefined, rel: 'noreferrer' }
+            : { to: { path: '/uranus/profile', hash: moon.hash } }"
+          class="uranus-satellite"
+          :aria-label="`${moon.name} · ${moon.signal}`"
+          :style="{
+            left: satellitePoints[index]!.x + 'px',
+            top: satellitePoints[index]!.y + 'px',
+            '--moon-target': Math.max(22, Math.round(satellitePoints[index]!.diameter + 8)) + 'px',
+          }"
+          @mouseenter="pauseSatellites(true)"
+          @mouseleave="pauseSatellites(false)"
+          @focus="pauseSatellites(true)"
+          @blur="pauseSatellites(false)"
+        >
+          <span class="uranus-satellite-target" aria-hidden="true" />
+          <Transition name="uranus-label" mode="out-in">
+            <span :key="satellitePoints[index]!.side" class="uranus-satellite-label" :class="`is-${satellitePoints[index]!.side}`">
+              <strong>{{ moon.name }}</strong> · {{ moon.signal }}
+            </span>
+          </Transition>
+        </component>
+      </template>
+      <p class="uranus-tilt">Axial tilt 97.77° <span>· Click to enter · Drag to spin</span></p>
+    </div>
+  </Transition>
+  <Transition name="uranus-overlay">
+    <div
+      v-if="showUranusHudOverlay && isDetailView && timelinePoints.length"
+      class="uranus-overlay"
+      role="group"
+      lang="en"
+      aria-label="Uranus ring timeline"
+    >
+      <template v-for="(milestone, index) in profile.trajectory" :key="milestone.year">
+        <button
+          v-if="timelinePoints[index]"
+          type="button"
+          class="uranus-milestone"
+          :aria-label="`${milestone.year}: ${milestone.entry}`"
+          :aria-pressed="index === selectedMilestone"
+          :aria-controls="`uranus-year-${milestone.year}`"
+          :style="{ left: `${timelinePoints[index].x}px`, top: `${timelinePoints[index].y}px` }"
+          @click="selectMilestone(index, true)"
+        >
+          {{ milestone.year }}
+        </button>
+      </template>
+    </div>
+  </Transition>
+  <Transition name="uranus-overlay">
+    <span v-if="showUranusHudOverlay && isDetailView && uranusHovered" class="uranus-return-hint" aria-hidden="true">
       Click planet to return
     </span>
   </Transition>
@@ -956,6 +984,7 @@ onBeforeUnmount(() => {
   background: rgba(5, 11, 22, 0.62);
 }
 .uranus-overlay-enter-active, .uranus-overlay-leave-active { transition: opacity 220ms ease; }
+.uranus-overlay-leave-active, .uranus-overlay-leave-active * { pointer-events: none; }
 .uranus-overlay-enter-from, .uranus-overlay-leave-to { opacity: 0; }
 
 :global(:root[data-uranus-pointer="ready"] body) { cursor: grab; }

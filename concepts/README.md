@@ -10,3 +10,6 @@
 - **`uranus/`** — 天王星 · 个人简介页（`About / 19.22 AU`）
   - `01-minimalist-editorial.jpg`：方案一 · 极简天文年鉴排印 + 纯净竖环冰巨星
   - `02-optical-glass-moons.jpg`：方案二 · 光学玻璃档案卡 + 莎士比亚外链卫星
+- **`hud/`** — 深空观测站游戏感光学 HUD（`HUD · H`）
+  - `01-optical-eyepiece-hud.jpg`：方案一 · 极简精密光学目镜 HUD（停泊态 + 顶部天球罗盘 + 星球目标锁定环）
+  - `02-curved-tactical-flight-hud.jpg`：方案二 · 微弧面舰载航电 HUD（跃迁态 + 姿态地平准星 + 双侧曲率速度/距离仪盘）

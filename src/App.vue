@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router';
 import { WORLDS, type WorldKey } from '@/config/worlds';
 import SpaceCanvas from '@/components/SpaceCanvas.vue';
 import TopBar from '@/components/TopBar.vue';
+import ObservatoryHud from '@/components/ObservatoryHud.vue';
 import OrbitalRail from '@/components/OrbitalRail.vue';
 import MarsBeacon from '@/components/MarsBeacon.vue';
 import SolarClockControl from '@/components/SolarClockControl.vue';
@@ -14,11 +15,13 @@ import MoonLabView from '@/views/MoonLabView.vue';
 import MarsNotesView from '@/views/MarsNotesView.vue';
 import SaturnTokensView from '@/views/SaturnTokensView.vue';
 import { useFlight } from '@/composables/useFlight';
+import { useHud } from '@/composables/useHud';
 import { useOrbitalView } from '@/composables/useOrbitalView';
 import UranusAboutView from '@/views/UranusAboutView.vue';
 
 const route = useRoute();
 const { closeDetail } = useOrbitalView();
+const { hudMode, cycleHudMode } = useHud();
 const {
   currentWorld,
   isFlying,
@@ -91,16 +94,33 @@ watch(isFlying, (flying) => {
   }
 });
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
 function handleDetailEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !isDetailView.value || isStarMapOpen.value ||
       document.querySelector('dialog.star-map[open]')) return;
   closeDetail();
 }
 
-onMounted(() => window.addEventListener('keydown', handleDetailEscape));
+function handleHudShortcut(event: KeyboardEvent) {
+  if (event.code !== 'KeyH' || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (isEditableTarget(event.target)) return;
+  if (isStarMapOpen.value || document.querySelector('dialog.star-map[open]')) return;
+  cycleHudMode();
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleDetailEscape);
+  window.addEventListener('keydown', handleHudShortcut);
+});
 onBeforeUnmount(() => {
   clearSwapTimer();
   window.removeEventListener('keydown', handleDetailEscape);
+  window.removeEventListener('keydown', handleHudShortcut);
 });
 
 const activeView = computed(() => VIEW_MAP[renderedWorld.value]);
@@ -124,8 +144,13 @@ const plateCatalogText = computed(() => {
     class="page-shell"
     :data-flying="String(isFlying)"
     :data-earth-drag="earthDragState || undefined"
-    :class="{ 'is-map-open': isStarMapOpen, 'is-detail': showDetail }"
+    :class="{
+      'is-map-open': isStarMapOpen,
+      'is-detail': showDetail,
+      'is-hud-clean': hudMode === 'clean',
+    }"
   >
+    <ObservatoryHud class="shell-fg" />
     <TopBar class="shell-fg" />
 
     <main class="content-slot shell-fg">
@@ -190,8 +215,30 @@ const plateCatalogText = computed(() => {
 
 .page-shell > header.shell-fg,
 .page-shell > main.shell-fg,
+.page-shell > aside.shell-fg,
+.page-shell > div.shell-fg,
+.page-shell > button.shell-fg,
 .page-shell > footer.shell-fg {
   transition: opacity 240ms ease;
+}
+
+.page-shell.is-hud-clean:not(.is-map-open) > main.content-slot,
+.page-shell.is-hud-clean:not(.is-map-open) > .orbit-detail,
+.page-shell.is-hud-clean:not(.is-map-open) > .rail-wrap,
+.page-shell.is-hud-clean:not(.is-map-open) > .solar-ctrl,
+.page-shell.is-hud-clean:not(.is-map-open) > .mars-beacon,
+.page-shell.is-hud-clean:not(.is-map-open) > footer.site-footer {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.page-shell.is-hud-clean:not(.is-map-open) > header.shell-fg {
+  opacity: 0.22;
+}
+
+.page-shell.is-hud-clean:not(.is-map-open) > header.shell-fg:hover,
+.page-shell.is-hud-clean:not(.is-map-open) > header.shell-fg:focus-within {
+  opacity: 1;
 }
 
 .page-shell.is-map-open .shell-fg {
@@ -202,6 +249,9 @@ const plateCatalogText = computed(() => {
 @media (prefers-reduced-motion: reduce) {
   .page-shell > header.shell-fg,
   .page-shell > main.shell-fg,
+  .page-shell > aside.shell-fg,
+  .page-shell > div.shell-fg,
+  .page-shell > button.shell-fg,
   .page-shell > footer.shell-fg {
     transition: none;
   }

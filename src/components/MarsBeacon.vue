@@ -69,8 +69,8 @@ function flyToMars() {
 
 @media (max-width: 760px) {
   .mars-beacon {
-    top: 74px;
-    left: 20px;
+    top: 112px;
+    left: 16px;
   }
 }
 </style>

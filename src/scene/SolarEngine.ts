@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { WorldKey } from '@/config/worlds';
+import type { HudBearing, HudLockedPlanet } from '@/composables/useHud';
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
   MOON_FRAGMENT_SHADER,
@@ -35,6 +36,14 @@ export interface EngineTelemetry {
   facingLongitude: number;
   subsolarLongitude: number;
   facingPhase: SolarPhaseName;
+  warpFactor: number;
+  speedNorm: number;
+  rollDeg: number;
+  deltaAu: number;
+  etaSec: number;
+  headingDeg: number;
+  bearings: HudBearing[];
+  lockedPlanet: HudLockedPlanet | null;
 }
 
 export interface SolarEngineCallbacks {
@@ -63,6 +72,20 @@ type SceneIndex = 0 | 1 | 2;
 const sceneIndex: Record<WorldKey, SceneIndex> = { earth: 0, moon: 0, mars: 1, saturn: 0, uranus: 2 };
 const railIndex: Record<WorldKey, number> = { earth: 0, moon: 0, mars: 1, saturn: 2, uranus: 3 };
 const worldSpacePan: Record<SceneIndex, number> = { 0: 0, 1: 1, 2: -0.72 };
+
+const BEARING_META: readonly { key: 'earth' | 'mars' | 'uranus'; name: string; glyph: string; color: string }[] = [
+  { key: 'earth', name: 'EARTH', glyph: '♁', color: '#74ceff' },
+  { key: 'mars', name: 'MARS', glyph: '♂', color: '#ff967b' },
+  { key: 'uranus', name: 'URANUS', glyph: '⛢', color: '#9cd8db' },
+];
+
+// Docked relative azimuth offsets (deg) centered on headingDeg so every non-active world
+// stays cleanly separated and readable on the compass tape while respecting 3D spatial layout.
+const DOCK_BEARING_OFFSETS: Record<SceneIndex, readonly [number, number, number]> = {
+  0: [0, 38, -34],   // Earth dock: Uranus left (-34°), Mars right (+38°)
+  1: [-38, 0, 34],   // Mars dock: Earth left (-38°), Uranus right (+34°)
+  2: [36, -32, 0],   // Uranus dock: Mars left (-32°), Earth right (+36°)
+};
 
 // 3 颗莎士比亚外链冰卫星：共面分布在天王星竖环外侧的深空轨道（约 12~16px 写实 3D 迷你冰月）
 const URANUS_MOON_ORBIT_RADIUS = 1.94;
@@ -110,6 +133,14 @@ function wrapHour(h: number): number {
 
 function wrapLongitude(deg: number): number {
   return ((((deg + 180) % 360) + 360) % 360) - 180;
+}
+
+function wrap360(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+function shortestAngleDeg(delta: number): number {
+  return ((((delta + 180) % 360) + 360) % 360) - 180;
 }
 
 function getPhaseFromLocalHour(hour: number): SolarPhaseName {
@@ -284,6 +315,9 @@ export class SolarEngine {
   private readonly tempSweepLight = new THREE.Vector3();
   private readonly tempFacingDir = new THREE.Vector3();
   private readonly tempInvQuat = new THREE.Quaternion();
+  private readonly tempLockCenter = new THREE.Vector3();
+  private readonly tempLockOffset = new THREE.Vector3();
+  private readonly tempCamForward = new THREE.Vector3();
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private hasInitializedCam = false;
@@ -335,8 +369,13 @@ export class SolarEngine {
   private dragStartHour = this.targetSolarHour;
   private dragInteractiveBlocked = false;
   private lastHoverEarth = false;
+  private lastHoverMars = false;
   private lastHoverUranus = false;
   private uranusPointer: { x: number; y: number; lastX: number; dragged: boolean } | null = null;
+  private uranusSpinAngle = 0.4;
+  private flightHeadingFrom = 0;
+  private currentHeadingDeg = 0;
+  private hasInitializedHeading = false;
 
   private textures: THREE.Texture[] = [];
   private sharedPlaceholders = new Set<THREE.Texture>();
@@ -917,10 +956,30 @@ export class SolarEngine {
       this.callbacks.onEarthHoverChange?.(false);
     }
     if (blocked) {
+      this.lastHoverMars = false;
       this.uranusPointer = null;
       this.updateUranusHover(false);
     }
     if (this.motionQuery.matches) this.render(0);
+  }
+
+  clearHover(): void {
+    let changed = false;
+    if (!this.draggingEarth && this.lastHoverEarth) {
+      this.lastHoverEarth = false;
+      this.callbacks.onEarthHoverChange?.(false);
+      changed = true;
+    }
+    if (this.lastHoverMars) {
+      this.lastHoverMars = false;
+      changed = true;
+    }
+    if (!this.uranusPointer && this.lastHoverUranus) {
+      this.lastHoverUranus = false;
+      this.callbacks.onUranusHoverChange?.(false);
+      changed = true;
+    }
+    if (changed && this.motionQuery.matches) this.render(0);
   }
 
   private canDragEarth(): boolean {
@@ -948,6 +1007,11 @@ export class SolarEngine {
     return this.raycaster.intersectObject(globe, false).length > 0;
   }
 
+  private isPointerOverMars(x: number, y: number): boolean {
+    return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'mars' &&
+      this.destination === 1 && this.routeFrom === this.routeTo && this.hitsGlobe(1, x, y);
+  }
+
   private isPointerOverUranus(x: number, y: number): boolean {
     return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'uranus' &&
       this.routeFrom === this.routeTo && this.hitsGlobe(2, x, y);
@@ -957,12 +1021,14 @@ export class SolarEngine {
     if (hover === this.lastHoverUranus) return;
     this.lastHoverUranus = hover;
     this.callbacks.onUranusHoverChange?.(hover);
+    if (this.motionQuery.matches) this.render(0);
   }
 
   handleUranusPointerDown(x: number, y: number): boolean {
     if (!this.isPointerOverUranus(x, y)) return false;
     this.uranusPointer = { x, y, lastX: x, dragged: false };
     this.updateUranusHover(true);
+    if (this.motionQuery.matches) this.render(0);
     return true;
   }
 
@@ -971,6 +1037,7 @@ export class SolarEngine {
     this.draggingEarth = true;
     this.dragStartX = clientX;
     this.dragStartHour = this.smoothSolarHour;
+    if (this.motionQuery.matches) this.render(0);
     return true;
   }
 
@@ -980,7 +1047,9 @@ export class SolarEngine {
       const wasDragging = pointer.dragged;
       pointer.dragged ||= Math.hypot(clientX - pointer.x, clientY - pointer.y) >= 5;
       if (pointer.dragged) {
-        this.globes[2]?.rotateY((clientX - (wasDragging ? pointer.lastX : pointer.x)) * 0.012);
+        const deltaSpin = (clientX - (wasDragging ? pointer.lastX : pointer.x)) * 0.012;
+        this.globes[2]?.rotateY(deltaSpin);
+        this.uranusSpinAngle += deltaSpin;
         if (this.motionQuery.matches) this.render(0);
       }
       pointer.lastX = clientX;
@@ -992,6 +1061,12 @@ export class SolarEngine {
       if (over !== this.lastHoverEarth) {
         this.lastHoverEarth = over;
         this.callbacks.onEarthHoverChange?.(over);
+        if (this.motionQuery.matches) this.render(0);
+      }
+      const overMars = !isOverUi && this.isPointerOverMars(clientX, clientY);
+      if (overMars !== this.lastHoverMars) {
+        this.lastHoverMars = overMars;
+        if (this.motionQuery.matches) this.render(0);
       }
       return;
     }
@@ -1027,6 +1102,7 @@ export class SolarEngine {
         : false;
     this.lastHoverEarth = over;
     this.callbacks.onEarthHoverChange?.(over);
+    if (this.motionQuery.matches) this.render(0);
     return true;
   }
 
@@ -1068,6 +1144,9 @@ export class SolarEngine {
     const nextIdx = sceneIndex[target];
     this.uranusPointer = null;
     this.updateUranusHover(false);
+    if (nextIdx !== 1) {
+      this.lastHoverMars = false;
+    }
     if (!this.ready) {
       this.destination = nextIdx;
       this.dockAtDestination();
@@ -1102,6 +1181,8 @@ export class SolarEngine {
     }
     const reversing = flying && (nextIdx === this.routeTo || (nextIdx === this.routeFrom && !this.launch));
     if (!reversing) {
+      this.flightHeadingFrom = this.currentHeadingDeg;
+      this.lastHoverMars = false;
       this.launch = flying || this.detailPosition > 0.001 ? {
         pos: this.camPos.clone(),
         target: this.lookTarget.clone(),
@@ -1378,9 +1459,11 @@ export class SolarEngine {
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.lookTarget);
 
+    let rollRad = 0;
     if (flying) {
       const dir = this.routeTo > this.routeFrom ? 1 : -1;
-      this.camera.rotateZ(dir * 0.052 * Math.sin(Math.PI * s));
+      rollRad = dir * 0.052 * Math.sin(Math.PI * s);
+      this.camera.rotateZ(rollRad);
     }
 
     // 地球 1× 真实天文钟自转更新
@@ -1422,7 +1505,11 @@ export class SolarEngine {
     this.updateUranusTimeline(dt, !compact && aspect >= 1.1 && !flying &&
       this.logicalWorld === 'uranus' && this.detailMode && this.detailPosition > 0.999 &&
       !this.dragInteractiveBlocked);
-    if (flying || this.destination === 2) this.globes[2]?.rotateY(dt * 0.04);
+    if (flying || this.destination === 2) {
+      const spinStep = dt * 0.04;
+      this.globes[2]?.rotateY(spinStep);
+      this.uranusSpinAngle += spinStep;
+    }
 
     // 生长式三维贝塞尔虚线航道
     if (this.pathLine && this.pathGeometry) {
@@ -1545,6 +1632,112 @@ export class SolarEngine {
     }
     const facingPhase = getPhaseFromLocalHour(utcHour + facingLongitude / 15);
 
+    const speedNorm = flying ? clamp(this.camVelocity.length() / 18, 0, 1) : 0;
+    const rollDeg = flying ? THREE.MathUtils.radToDeg(rollRad) : 0;
+    const deltaAu = flying ? Math.abs(this.worlds[this.destination].au - au) : 0;
+    const etaSec = flying ? distToGoal / Math.max(Math.abs(this.flightRate), 0.08) : 0;
+
+    const lookDx = this.lookTarget.x - this.camera.position.x;
+    const lookDz = this.lookTarget.z - this.camera.position.z;
+    const camYawDeg = wrap360(THREE.MathUtils.radToDeg(Math.atan2(lookDx, -lookDz)));
+
+    const getDockedHeading = (idx: SceneIndex): number => {
+      if (idx === 0) return wrap360(facingLongitude);
+      if (idx === 1) return wrap360(THREE.MathUtils.radToDeg(this.globes[1]?.rotation.y ?? this.worlds[1].spin));
+      return wrap360(THREE.MathUtils.radToDeg(this.uranusSpinAngle));
+    };
+
+    let targetHeadingDeg: number;
+    if (flying) {
+      const toHeading = getDockedHeading(this.routeTo);
+      const baseHeading = wrap360(
+        this.flightHeadingFrom + shortestAngleDeg(toHeading - this.flightHeadingFrom) * s,
+      );
+      targetHeadingDeg = wrap360(baseHeading + shortestAngleDeg(camYawDeg));
+    } else {
+      targetHeadingDeg = getDockedHeading(this.destination);
+    }
+
+    if (!this.hasInitializedHeading || this.motionQuery.matches || dt <= 0) {
+      this.currentHeadingDeg = targetHeadingDeg;
+      this.hasInitializedHeading = true;
+    } else {
+      const hk = 1 - Math.exp(-dt * 18);
+      this.currentHeadingDeg = wrap360(
+        this.currentHeadingDeg + shortestAngleDeg(targetHeadingDeg - this.currentHeadingDeg) * hk,
+      );
+    }
+    const headingDeg = this.currentHeadingDeg;
+
+    const bearings: HudBearing[] = BEARING_META.map((meta, index) => {
+      const idx = index as SceneIndex;
+      let offsetDeg: number;
+      if (!flying) {
+        offsetDeg = DOCK_BEARING_OFFSETS[this.destination][idx];
+      } else {
+        const startOff = DOCK_BEARING_OFFSETS[this.routeFrom][idx];
+        const endOff = DOCK_BEARING_OFFSETS[this.routeTo][idx];
+        if (idx === this.routeTo) {
+          const w = this.worlds[idx];
+          const worldAz = THREE.MathUtils.radToDeg(
+            Math.atan2(w.x - this.camera.position.x, -(w.z - this.camera.position.z)),
+          );
+          const camRel = shortestAngleDeg(worldAz - camYawDeg);
+          offsetDeg =
+            lerp(startOff, 0, smootherstep(s, 0, 0.62)) +
+            clamp(camRel * 0.12, -7, 7) * Math.sin(Math.PI * s);
+        } else if (idx === this.routeFrom) {
+          offsetDeg = lerp(0, endOff, smootherstep(s, 0.38, 1));
+        } else {
+          // Sweep the non-endpoint planet around the rear hemisphere so it never collides with target chevron
+          const backDelta = startOff < 0 ? (endOff - 360) - startOff : (endOff + 360) - startOff;
+          offsetDeg = startOff + backDelta * s;
+        }
+      }
+      return {
+        key: meta.key,
+        name: meta.name,
+        glyph: meta.glyph,
+        color: meta.color,
+        bearingDeg: wrap360(headingDeg + offsetDeg),
+      };
+    });
+
+    let lockedPlanet: HudLockedPlanet | null = null;
+    if (!flying && !this.dragInteractiveBlocked) {
+      let lockedIndex: SceneIndex | null = null;
+      if (this.logicalWorld === 'earth' && this.destination === 0 && this.lastHoverEarth && !this.draggingEarth) {
+        lockedIndex = 0;
+      } else if (this.logicalWorld === 'mars' && this.destination === 1 && this.lastHoverMars) {
+        lockedIndex = 1;
+      } else if (this.logicalWorld === 'uranus' && this.destination === 2 && this.lastHoverUranus && !this.uranusPointer) {
+        lockedIndex = 2;
+      }
+
+      if (lockedIndex !== null) {
+        const world = this.worlds[lockedIndex];
+        this.camera.updateMatrixWorld();
+        this.tempLockCenter.set(world.x, world.y, world.z);
+        this.camera.getWorldDirection(this.tempCamForward);
+        this.tempLockOffset.copy(this.tempLockCenter).sub(this.camera.position);
+        const depth = this.tempLockOffset.dot(this.tempCamForward);
+        this.tempLockCenter.project(this.camera);
+        const focalLength =
+          window.innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
+        const x = ((this.tempLockCenter.x + 1) * window.innerWidth) / 2;
+        const y = ((1 - this.tempLockCenter.y) * window.innerHeight) / 2;
+        const radiusPx = (world.radius * focalLength) / Math.max(depth, 0.1);
+        if (depth > 0 && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(radiusPx)) {
+          lockedPlanet = {
+            key: world.key,
+            x,
+            y,
+            radiusPx,
+          };
+        }
+      }
+    }
+
     this.callbacks.onTelemetry?.({
       flying,
       marsBlend,
@@ -1560,6 +1753,14 @@ export class SolarEngine {
       facingLongitude,
       subsolarLongitude,
       facingPhase,
+      warpFactor,
+      speedNorm,
+      rollDeg,
+      deltaAu,
+      etaSec,
+      headingDeg,
+      bearings,
+      lockedPlanet,
     });
 
     this.renderer.render(this.scene, this.camera);
