@@ -4,11 +4,14 @@ import EarthHomeView from '@/views/EarthHomeView.vue';
 import MoonLabView from '@/views/MoonLabView.vue';
 import MarsNotesView from '@/views/MarsNotesView.vue';
 import SaturnTokensView from '@/views/SaturnTokensView.vue';
+import UranusAboutView from '@/views/UranusAboutView.vue';
 
 declare module 'vue-router' {
   interface RouteMeta {
     world: WorldKey;
     title: string;
+    detail?: boolean;
+    detailPath?: string;
   }
 }
 
@@ -42,6 +45,18 @@ const routes: RouteRecordRaw[] = [
     name: 'saturn',
     component: SaturnTokensView,
     meta: { world: 'saturn', title: 'Saturn · Telemetry — Deep Space Observatory' },
+  },
+  {
+    path: '/uranus',
+    name: 'uranus',
+    component: UranusAboutView,
+    meta: { world: 'uranus', detail: false, detailPath: '/uranus/profile', title: 'Uranus · About' },
+  },
+  {
+    path: '/uranus/profile',
+    name: 'uranus-profile',
+    component: UranusAboutView,
+    meta: { world: 'uranus', detail: true, detailPath: '/uranus/profile', title: 'Uranus · Profile' },
   },
   {
     path: '/:pathMatch(.*)*',

@@ -29,3 +29,4 @@
 :root[data-planet="moon"] { --accent: #d9e4f2; }
 :root[data-planet="mars"] { --accent: #ffc0a7; }
 :root[data-planet="saturn"] { --accent: #eed59b; }
+:root[data-planet="uranus"] { --accent: #9cd8db; }

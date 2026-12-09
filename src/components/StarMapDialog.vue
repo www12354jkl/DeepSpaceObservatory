@@ -6,7 +6,7 @@ import { WORLDS, type WorldKey } from '@/config/worlds';
 import { useFlight } from '@/composables/useFlight';
 
 type DialogPhase = 'closed' | 'opening' | 'open' | 'closing';
-type HighlightOrbit = 'earth' | 'mars' | 'saturn';
+type HighlightOrbit = 'earth' | 'mars' | 'saturn' | 'uranus';
 
 interface HoveredTarget {
   navId: string;
@@ -47,6 +47,7 @@ const WORLD_COLORS: Record<WorldKey, string> = {
   moon: '#dce6f4',
   mars: '#ff967b',
   saturn: '#ebd59b',
+  uranus: '#9cd8db',
 };
 
 // 生成严格同心于 800×500 (1.6:1) 倾斜黄道面的 360° 天文刻度环（72 道法向等长刻线）
@@ -179,6 +180,16 @@ const saturnHoverPayload: HoveredTarget = {
   metric: '9.58 AU',
   summary: 'AI Token Telemetry · Planned 3D Rings',
   color: WORLD_COLORS.saturn,
+};
+
+const uranusHoverPayload: HoveredTarget = {
+  navId: 'uranus',
+  orbitKey: 'uranus',
+  isSatellite: false,
+  label: 'Uranus',
+  metric: `${WORLDS.uranus.au.toFixed(2)} AU`,
+  summary: 'About & Profile',
+  color: WORLD_COLORS.uranus,
 };
 
 function makeNoteHoverPayload(note: (typeof FEATURED_NOTES)[number]): HoveredTarget {
@@ -761,7 +772,7 @@ onBeforeUnmount(() => {
             <!-- 木星 -->
             <div
               class="orbit is-minor is-jupiter"
-              style="--orbit: 37; --ring-order: 5; --body-color: #d8a67d; --disc: 12px"
+              style="--orbit: 36.8; --ring-order: 5; --body-color: #d8a67d; --disc: 12px"
               data-phase="248"
               data-period="82"
             >
@@ -774,7 +785,7 @@ onBeforeUnmount(() => {
             <div
               class="orbit is-major is-planned is-saturn"
               :class="{ 'is-highlighted': hoveredTarget?.orbitKey === 'saturn' }"
-              style="--orbit: 40.4; --ring-order: 6; --body-color: #e8d29a; --disc: 14px"
+              style="--orbit: 40; --ring-order: 6; --body-color: #e8d29a; --disc: 13.5px"
               data-phase="112"
               data-period="106"
             >
@@ -800,20 +811,36 @@ onBeforeUnmount(() => {
 
             <!-- 天王星 -->
             <div
-              class="orbit is-minor is-uranus"
-              style="--orbit: 42.8; --ring-order: 7; --body-color: #9cd8db; --disc: 8px"
+              class="orbit is-major is-uranus"
+              :class="{ 'is-highlighted': hoveredTarget?.orbitKey === 'uranus' }"
+              style="--orbit: 42.8; --ring-order: 7; --body-color: #9cd8db; --disc: 10.5px"
               data-phase="26"
               data-period="132"
             >
               <div class="orbit-body">
-                <span class="map-object"><span class="map-disc" aria-hidden="true" /><span class="map-label">Uranus</span></span>
+                <button
+                  class="map-object"
+                  :class="{ 'is-hovered': hoveredTarget?.navId === 'uranus' }"
+                  type="button"
+                  data-nav-id="uranus"
+                  aria-label="Uranus · About"
+                  :aria-current="isCurrentLocation('uranus') ? 'location' : undefined"
+                  @click="go(WORLDS.uranus.route)"
+                  @mouseenter="setHover(uranusHoverPayload)"
+                  @mouseleave="clearHover('uranus')"
+                  @focus="setHover(uranusHoverPayload)"
+                  @blur="clearHover('uranus')"
+                >
+                  <span class="map-disc" aria-hidden="true" />
+                  <span class="map-label">Uranus<span class="map-role">About</span></span>
+                </button>
               </div>
             </div>
 
             <!-- 海王星 -->
             <div
               class="orbit is-minor is-neptune"
-              style="--orbit: 44.7; --ring-order: 8; --body-color: #6e8ee2; --disc: 8px"
+              style="--orbit: 44.9; --ring-order: 8; --body-color: #6e8ee2; --disc: 7.5px"
               data-phase="286"
               data-period="164"
             >
@@ -977,6 +1004,30 @@ onBeforeUnmount(() => {
                 <span class="dir-sub">AI Token Telemetry</span>
               </span>
               <span v-if="isCurrentLocation('saturn')" class="dir-badge">Here</span>
+              <span v-else class="dir-arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+          <div class="dir-group">
+            <button
+              type="button"
+              class="dir-card is-uranus-card"
+              :class="{ 'is-current': isCurrentLocation('uranus'), 'is-active': hoveredTarget?.navId === 'uranus' }"
+              :style="{ '--item-accent': WORLD_COLORS.uranus }"
+              @click="go(WORLDS.uranus.route)"
+              @mouseenter="setHover(uranusHoverPayload)"
+              @mouseleave="clearHover('uranus')"
+              @focus="setHover(uranusHoverPayload)"
+              @blur="clearHover('uranus')"
+            >
+              <span class="dir-orb is-uranus-orb" aria-hidden="true" />
+              <span class="dir-text">
+                <span class="dir-title-row">
+                  <span class="dir-name">Uranus</span>
+                  <span class="dir-au">{{ uranusHoverPayload.metric }}</span>
+                </span>
+                <span class="dir-sub">{{ uranusHoverPayload.summary }}</span>
+              </span>
+              <span v-if="isCurrentLocation('uranus')" class="dir-badge">Here</span>
               <span v-else class="dir-arrow" aria-hidden="true">→</span>
             </button>
           </div>
@@ -1644,6 +1695,35 @@ button.map-object {
   background: radial-gradient(circle at 32% 30%, #dcf8fa, #7cc3c8 56%, #18363c 100%);
 }
 
+.is-uranus-orb {
+  background: radial-gradient(circle at 32% 30%, #d9fcff, #72b9bd 55%, #1b3a44);
+  box-shadow: 0 0 8px #9cd8db59;
+}
+
+.is-uranus .map-disc::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 21px;
+  height: 7px;
+  border: 1px solid #a1dee1b5;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) rotate(82deg);
+  pointer-events: none;
+}
+
+.is-uranus-orb::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 17px;
+  height: 6px;
+  border: 1px solid #a1dee1a6;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) rotate(82deg);
+  pointer-events: none;
+}
+
 .is-neptune .map-disc {
   background: radial-gradient(circle at 32% 30%, #b4cbff, #5778d1 56%, #121c42 100%);
 }
@@ -2279,6 +2359,15 @@ button.map-object.is-hovered .map-label {
   .is-saturn .map-disc::after {
     width: 18px;
     height: 6.5px;
+  }
+
+  .is-uranus {
+    --disc: 8.5px !important;
+  }
+
+  .is-uranus .map-disc::after {
+    width: 16px;
+    height: 5.5px;
   }
 
   .orbit-moon,

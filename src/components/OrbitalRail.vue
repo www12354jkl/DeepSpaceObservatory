@@ -42,14 +42,14 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
       <span>{{ moon.name }} · {{ moon.section }}</span>
     </button>
 
-    <nav class="rail" :class="{ 'show-dash': showDashPreview }" aria-label="Orbital Navigation">
+    <nav class="rail" :class="{ 'show-dash': showDashPreview }" :style="{ '--planet-count': MAIN_PLANETS.length }" aria-label="Orbital Navigation">
       <button
         v-for="planet in MAIN_PLANETS"
         :key="planet.key"
         type="button"
         class="rail-node"
-        :class="{ 'is-saturn': planet.key === 'saturn' }"
-        :disabled="!sceneReady && (planet.key === 'earth' || planet.key === 'mars')"
+        :class="['is-' + planet.key]"
+        :disabled="!sceneReady && planet.key !== 'saturn'"
         :aria-pressed="currentWorld === planet.key"
         :aria-current="currentWorld === planet.key ? 'page' : undefined"
         @click="go(planet.key)"
@@ -62,7 +62,7 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
         <span class="node-sub">{{ planet.section }}</span>
       </button>
       <span
-        v-show="currentWorld === 'earth' || currentWorld === 'mars' || isFlying"
+        v-show="currentWorld !== 'moon' || isFlying"
         class="rail-light"
         aria-hidden="true"
       />
@@ -76,7 +76,7 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
   left: var(--gutter);
   bottom: clamp(56px, 7svh, 92px);
   z-index: 5;
-  width: 320px;
+  width: 400px;
   max-width: calc(100vw - var(--gutter) * 2);
   padding-top: 32px;
   transition: opacity 380ms ease;
@@ -89,7 +89,7 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
 .rail-moon {
   position: absolute;
   top: 0;
-  left: calc(16.6667% + 14px);
+  left: calc(12.5% + 14px);
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -129,7 +129,7 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
 .rail {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--planet-count), minmax(0, 1fr));
   width: 100%;
   isolation: isolate;
 }
@@ -139,14 +139,14 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
   content: "";
   position: absolute;
   top: 18px;
-  left: 16.6667%;
-  right: 16.6667%;
+  left: calc(50% / var(--planet-count));
+  right: calc(50% / var(--planet-count));
   border-top: 1px solid #7187a36e;
   z-index: -1;
 }
 
 .rail::after {
-  right: 50%;
+  right: calc(100% - 150% / var(--planet-count));
   border-color: var(--accent);
   border-top-style: dashed;
   opacity: 0;
@@ -188,13 +188,13 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
   border-color: #697887;
 }
 
-.rail-node.is-saturn[aria-pressed="true"]::before {
+.rail-node:is(.is-saturn, .is-uranus)[aria-pressed="true"]::before {
   border-color: var(--accent);
   background: #edf7ff;
   box-shadow: 0 0 10px 2px var(--accent);
 }
 
-.rail-node.is-saturn::after {
+.rail-node:is(.is-saturn, .is-uranus)::after {
   content: "";
   position: absolute;
   top: 18px;
@@ -205,6 +205,11 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
   border-radius: 50%;
   transform: translate(-50%, -50%) rotate(-18deg);
   pointer-events: none;
+}
+
+.rail-node.is-uranus::after {
+  border-color: #9cd8dbac;
+  transform: translate(-50%, -50%) rotate(82deg);
 }
 
 .node-sub {
@@ -220,7 +225,7 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
 .rail-light {
   position: absolute;
   top: 18px;
-  left: calc(16.6667% + 33.3333% * var(--flight-progress, 0));
+  left: calc(100% * (0.5 + var(--rail-position, 0)) / var(--planet-count));
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -235,7 +240,7 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
     position: relative;
     left: auto;
     bottom: auto;
-    width: min(100%, 320px);
+    width: min(100%, 400px);
     padding-top: 26px;
     margin-bottom: 10px;
   }

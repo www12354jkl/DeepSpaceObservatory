@@ -2,8 +2,12 @@ import * as THREE from 'three';
 import type { WorldKey } from '@/config/worlds';
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
+  MOON_FRAGMENT_SHADER,
   PLANET_SURFACE_FRAGMENT_SHADER,
   PLANET_VERTEX_SHADER,
+  URANUS_RING_FRAGMENT_SHADER,
+  URANUS_RING_VERTEX_SHADER,
+  URANUS_SURFACE_FRAGMENT_SHADER,
 } from './shaders/planetShaders';
 
 export type FlightSpeedMode = 'cruise' | 'warp';
@@ -19,7 +23,11 @@ export type SolarPhaseName = 'Dawn' | 'Day' | 'Dusk' | 'Night';
 export interface EngineTelemetry {
   flying: boolean;
   marsBlend: number;
+  uranusBlend: number;
+  spacePan: number;
+  flightVelocity: number;
   marsVelocity: number;
+  railPosition: number;
   au: number;
   plateOpacity: number;
   solarHour: number;
@@ -35,10 +43,46 @@ export interface SolarEngineCallbacks {
   onTelemetry?: (telemetry: EngineTelemetry) => void;
   onArrived?: (world: WorldKey) => void;
   onEarthHoverChange?: (hovering: boolean) => void;
+  onUranusHoverChange?: (hovering: boolean) => void;
+  onPlanetClick?: () => void;
+  onUranusSatellites?: (points: ScreenPoint[]) => void;
+  onUranusTimeline?: (points: TimelinePoint[]) => void;
+}
+
+export interface TimelinePoint { x: number; y: number }
+
+export interface ScreenPoint {
+  x: number;
+  y: number;
+  diameter: number;
+  side: 'left' | 'right';
+  visible: boolean;
+}
+
+type SceneIndex = 0 | 1 | 2;
+const sceneIndex: Record<WorldKey, SceneIndex> = { earth: 0, moon: 0, mars: 1, saturn: 0, uranus: 2 };
+const railIndex: Record<WorldKey, number> = { earth: 0, moon: 0, mars: 1, saturn: 2, uranus: 3 };
+const worldSpacePan: Record<SceneIndex, number> = { 0: 0, 1: 1, 2: -0.72 };
+
+// 3 颗莎士比亚外链冰卫星：共面分布在天王星竖环外侧的深空轨道（约 12~16px 写实 3D 迷你冰月）
+const URANUS_MOON_ORBIT_RADIUS = 1.94;
+const URANUS_TIMELINE_RADIUS = 1.735;
+// Angles on the right-hand arc as seen from Uranus's detail dock.
+const uranusTimelineAngles = [39, 4, -34].map(THREE.MathUtils.degToRad);
+const uranusMoonSpecs = [
+  { phase: 138, size: 0.043, ice: 0xd0f0f4 }, // Titania · GitHub（左上深空）
+  { phase: 38, size: 0.039, ice: 0xe2f8fa },  // Ariel · Email（右上深空）
+  { phase: -44, size: 0.035, ice: 0xbce6ee }, // Miranda · Colophon（右下深空）
+];
+
+interface UranusMoon {
+  mesh: THREE.Mesh;
+  radius: number;
+  phase: number;
 }
 
 interface SceneWorld {
-  key: 'earth' | 'mars';
+  key: 'earth' | 'mars' | 'uranus';
   au: number;
   rim: number;
   flareColor: number;
@@ -190,11 +234,34 @@ export class SolarEngine {
 
   private readonly baseFov = 42;
   private readonly earthSun = getSeasonalEarthSun();
-  private readonly worlds: [SceneWorld, SceneWorld];
+  private readonly worlds: [SceneWorld, SceneWorld, SceneWorld];
   private readonly lightUniform = { value: new THREE.Vector3() };
   private readonly cloudShiftUniform = { value: 0 };
+  private readonly uranusRimGain = { value: 1 };
+  private readonly detailPointer = new THREE.Vector2();
+  private readonly detailDrift = new THREE.Vector2();
+  private detailBreathElapsed = 0;
 
   private globes: THREE.Mesh[] = [];
+  private readonly ringSunDirection = new THREE.Vector3();
+  private uranusRings: THREE.Mesh | null = null;
+  private readonly ringTimelineDirection = new THREE.Vector2();
+  private readonly ringTimelineStrength = { value: 0 };
+  private readonly timelinePoint = new THREE.Vector3();
+  private readonly timelineCameraPosition = new THREE.Vector3();
+  private timelineAngle = uranusTimelineAngles[2];
+  private targetTimelineAngle = this.timelineAngle;
+  private timelineViewport = '';
+  private readonly satellitePoint = new THREE.Vector3();
+  private readonly satelliteRay = new THREE.Vector3();
+  private readonly uranusOffset = new THREE.Vector3();
+  private readonly uranusScreenCenter = new THREE.Vector3();
+  private readonly uranusMoonsGroup = new THREE.Group();
+  private readonly uranusMoonOrbitQuat = new THREE.Quaternion();
+  private uranusMoonOrbitMat: THREE.LineDashedMaterial | null = null;
+  private uranusMoons: UranusMoon[] = [];
+  private satelliteElapsed = 0;
+  private satellitesPaused = false;
   private flares: { sprite: THREE.Sprite; world: SceneWorld }[] = [];
   private pathLine: THREE.Line | null = null;
   private pathGeometry: THREE.BufferGeometry | null = null;
@@ -206,6 +273,7 @@ export class SolarEngine {
   private streakAnchors: { pos: THREE.Vector3; weight: number }[] = [];
   private readonly streakColorEarth = new THREE.Color(0x9ed4ff);
   private readonly streakColorMars = new THREE.Color(0xffb48e);
+  private readonly streakColorUranus = new THREE.Color(0x9cd8db);
   private readonly streakHeadColor = new THREE.Color();
 
   private readonly camPos = new THREE.Vector3();
@@ -232,11 +300,31 @@ export class SolarEngine {
   private readonly cruiseRate = 1 / 3;
   private readonly turnAcceleration = 2.5;
   private logicalWorld: WorldKey = 'earth';
-  private destination = 0; // 0 = earth, 1 = mars（月球/土星实体就位前暂靠地球视角）
-  private routeFrom = 0;
-  private routeTo = 0;
+  private destination: SceneIndex = 0;
+  private routeFrom: SceneIndex = 0;
+  private routeTo: SceneIndex = 0;
   private flightU = 1;
   private flightRate = 0;
+  private launch: {
+    pos: THREE.Vector3;
+    target: THREE.Vector3;
+    velocity: THREE.Vector3;
+    fov: number;
+    marsBlend: number;
+    uranusBlend: number;
+    spacePan: number;
+    au: number;
+  } | null = null;
+  private railPosition = 0;
+  private railFrom = 0;
+  private railTo = 0;
+  private currentAu = 1;
+  private currentMarsBlend = 0;
+  private currentUranusBlend = 0;
+  private currentSpacePan = 0;
+  private detailMode = false;
+  private detailPosition = 0;
+  private detailTransition = { from: 0, elapsed: 0.85 };
 
   // 地球 1× 真实天文钟状态
   private solarMode: SolarClockMode = 'realtime';
@@ -247,6 +335,8 @@ export class SolarEngine {
   private dragStartHour = this.targetSolarHour;
   private dragInteractiveBlocked = false;
   private lastHoverEarth = false;
+  private lastHoverUranus = false;
+  private uranusPointer: { x: number; y: number; lastX: number; dragged: boolean } | null = null;
 
   private textures: THREE.Texture[] = [];
   private sharedPlaceholders = new Set<THREE.Texture>();
@@ -282,12 +372,21 @@ export class SolarEngine {
         z: -5.6,
         radius: 0.76,
       },
+      {
+        key: 'uranus',
+        au: 19.22,
+        rim: 0x87dce5,
+        flareColor: 0xb8f5f3,
+        lightDir: new THREE.Vector3(-0.82, 0.24, -0.44).normalize(),
+        tilt: THREE.MathUtils.degToRad(90 - 97.77),
+        spin: 0.4,
+        x: -23.5,
+        y: 1,
+        z: -19,
+        radius: 1.35,
+      },
     ];
     this.lightUniform.value.copy(this.worlds[0].lightDir);
-  }
-
-  private mapWorldToSceneIndex(world: WorldKey): number {
-    return world === 'mars' ? 1 : 0;
   }
 
   private localHourToEarthSpin(localHour: number): number {
@@ -472,16 +571,16 @@ export class SolarEngine {
 
   async mount(canvas: HTMLCanvasElement, initialWorld: WorldKey = 'earth'): Promise<void> {
     this.logicalWorld = initialWorld;
-    this.destination = this.mapWorldToSceneIndex(initialWorld);
+    const initialIndex = sceneIndex[initialWorld];
+    this.destination = initialIndex;
     this.routeFrom = this.destination;
     this.routeTo = this.destination;
     this.flightU = 1;
     this.flightRate = 0;
+    this.railPosition = railIndex[initialWorld];
 
     try {
       this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-      const startOnMars = this.destination === 1;
-
       const earthPlaceholderDay = this.trackTexture(createSolidTexture(14, 24, 42, THREE.SRGBColorSpace));
       const earthPlaceholderBlack = this.trackTexture(createSolidTexture(0, 0, 0, THREE.NoColorSpace));
       const marsPlaceholderDay = this.trackTexture(createSolidTexture(96, 48, 34, THREE.SRGBColorSpace));
@@ -495,14 +594,14 @@ export class SolarEngine {
       let earthSpecular: THREE.Texture = earthPlaceholderBlack;
       let marsDay: THREE.Texture = marsPlaceholderDay;
 
-      if (startOnMars) {
+      if (initialIndex === 1) {
         marsDay = await this.loadPlanetTexture('mars-2k');
         if (this.disposed) {
           marsDay.dispose();
           return;
         }
         this.trackTexture(marsDay);
-      } else {
+      } else if (initialIndex === 0) {
         const bundle = await this.loadEarth2kBundle(true);
         if (!bundle || this.disposed) return;
         earthDay = this.trackTexture(bundle.day);
@@ -531,6 +630,7 @@ export class SolarEngine {
           light: this.lightUniform,
           rim: { value: new THREE.Color() },
           surfaceRatio: { value: 1 / 1.028 },
+          rimGain: { value: 1 },
         },
         vertexShader: PLANET_VERTEX_SHADER,
         fragmentShader: ATMOSPHERE_FRAGMENT_SHADER,
@@ -552,21 +652,25 @@ export class SolarEngine {
         // 显式共享 light 与 cloudShift，避免 ShaderMaterial.clone() 深拷贝断联
         material.uniforms.light = this.lightUniform;
         material.uniforms.cloudShift = this.cloudShiftUniform;
-        material.uniforms.day.value = dayTextures[idx];
+        material.uniforms.day.value = dayTextures[idx] ?? earthPlaceholderBlack;
         material.uniforms.isEarth.value = world.key === 'earth';
         material.uniforms.rim.value.setHex(world.rim);
 
         if (world.key === 'earth') {
           this.earthMaterial = material;
-        } else {
+        } else if (world.key === 'mars') {
           this.marsMaterial = material;
+        } else {
+          material.fragmentShader = URANUS_SURFACE_FRAGMENT_SHADER;
+          material.uniforms.rimGain = this.uranusRimGain;
         }
 
-        const haloScale = world.key === 'earth' ? 1.043 : 1.028;
+        const haloScale = world.key === 'earth' ? 1.043 : world.key === 'uranus' ? 1.035 : 1.028;
         const air = atmosphereBase.clone();
         air.uniforms.light = this.lightUniform;
         air.uniforms.rim.value.setHex(world.rim);
         air.uniforms.surfaceRatio.value = 1 / haloScale;
+        if (world.key === 'uranus') air.uniforms.rimGain = this.uranusRimGain;
 
         this.materials.push(material, air);
 
@@ -579,6 +683,10 @@ export class SolarEngine {
         group.position.set(world.x, world.y, world.z);
         group.scale.setScalar(world.radius);
         globe.rotation.set(0, world.spin, world.tilt, 'ZXY');
+        if (world.key === 'uranus') {
+          this.addUranusRings(group, globe, world);
+          this.addUranusMoons(group);
+        }
         this.scene.add(group);
 
         const flareMat = new THREE.SpriteMaterial({
@@ -606,16 +714,8 @@ export class SolarEngine {
       this.globes[0].rotation.y = this.localHourToEarthSpin(this.smoothSolarHour);
 
       // 生长式三维贝塞尔虚线航道
-      const homePos = new THREE.Vector3(this.worlds[0].x, this.worlds[0].y, this.worlds[0].z);
-      const marsPos = new THREE.Vector3(this.worlds[1].x, this.worlds[1].y, this.worlds[1].z);
-      const trajectory = new THREE.QuadraticBezierCurve3(
-        homePos.clone().add(new THREE.Vector3(0, 0, -0.6)),
-        new THREE.Vector3(0.2, -2.5, -2.2),
-        marsPos.clone().add(new THREE.Vector3(0, 0, -0.6)),
-      );
-      this.pathGeometry = new THREE.BufferGeometry().setFromPoints(
-        trajectory.getPoints(this.pathSegments),
-      );
+      this.pathGeometry = new THREE.BufferGeometry();
+      this.pathGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array((this.pathSegments + 1) * 3), 3));
       const pathMat = new THREE.LineDashedMaterial({
         color: 0x9ab8da,
         dashSize: 0.14,
@@ -626,21 +726,24 @@ export class SolarEngine {
       this.geometries.push(this.pathGeometry);
       this.materials.push(pathMat);
       this.pathLine = new THREE.Line(this.pathGeometry, pathMat);
-      this.pathLine.computeLineDistances();
+      this.pathLine.frustumCulled = false;
       this.pathLine.visible = false;
       this.scene.add(this.pathLine);
 
       // 稀疏 3D 迎面微光星尘（顶点色头亮尾淡）
-      const streakCount = 96;
-      this.streakAnchors = Array.from({ length: streakCount }, () => {
+      const innerStreaks = 96;
+      const streakCount = innerStreaks + 48;
+      const exclusions = this.worlds.map(world => ({ pos: this.worldPosition(world), radius: world.radius + 0.95 }));
+      this.streakAnchors = Array.from({ length: streakCount }, (_, index) => {
+        const inner = index < innerStreaks;
         let p: THREE.Vector3;
         do {
           p = new THREE.Vector3(
-            THREE.MathUtils.randFloat(-12.5, 12.5),
+            inner ? THREE.MathUtils.randFloat(-12.5, 12.5) : THREE.MathUtils.randFloat(-30, 5),
             THREE.MathUtils.randFloat(-6.8, 6.8),
-            THREE.MathUtils.randFloat(-10.5, 11.5),
+            inner ? THREE.MathUtils.randFloat(-10.5, 11.5) : THREE.MathUtils.randFloat(-26, -10.5),
           );
-        } while (p.distanceTo(homePos) < 1.95 || p.distanceTo(marsPos) < 1.75);
+        } while (exclusions.some(body => p.distanceToSquared(body.pos) < body.radius ** 2));
         return { pos: p, weight: 0.35 + Math.random() * 0.78 };
       });
       this.streakGeom = new THREE.BufferGeometry();
@@ -673,22 +776,136 @@ export class SolarEngine {
       this.callbacks.onReady?.();
 
       // 非阻塞后台预加载：先 2K 秒开，再预拉另一颗星球并静默升 4K
-      if (startOnMars) {
-        this.marsTexturePromise = Promise.resolve();
-        void this.ensureEarth2kTextures();
-      } else {
+      if (initialIndex === 0) {
         this.earth2kPromise = Promise.resolve();
-        void this.ensureMarsTexture();
         this.scheduleEarth4kUpgrade();
-      }
+      } else void this.ensureEarth2kTextures();
+      if (initialIndex === 1) this.marsTexturePromise = Promise.resolve();
+      else void this.ensureMarsTexture();
     } catch (error) {
       this.callbacks.onError?.(error);
     }
   }
 
   private handleMotionChange = () => {
+    if (this.motionQuery.matches) this.setDetailMode(this.detailMode, true);
     this.startLoop();
   };
+
+  private worldPosition(world: SceneWorld): THREE.Vector3 {
+    return new THREE.Vector3(world.x, world.y, world.z);
+  }
+
+  private addUranusRings(group: THREE.Group, globe: THREE.Mesh, world: SceneWorld): void {
+    const geometry = new THREE.RingGeometry(1.30, 1.83, 180);
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        sunDirection: { value: this.ringSunDirection },
+        planetRadius: { value: world.radius },
+        timelineDirection: { value: this.ringTimelineDirection },
+        timelineStrength: this.ringTimelineStrength,
+      },
+      vertexShader: URANUS_RING_VERTEX_SHADER,
+      fragmentShader: URANUS_RING_FRAGMENT_SHADER,
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+    });
+    const rings = new THREE.Mesh(geometry, material);
+    this.uranusRings = rings;
+    // 66° 侧视倾角呈现修长优雅的近竖直三维椭圆（无论封面右停或详情左移都保持精致透视）
+    rings.rotation.set(THREE.MathUtils.degToRad(-6), THREE.MathUtils.degToRad(66), world.tilt, 'ZYX');
+    const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(rings.quaternion);
+    globe.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
+    globe.rotateY(world.spin);
+    group.add(rings);
+    this.geometries.push(geometry);
+    this.materials.push(material);
+  }
+
+  private addUranusMoons(group: THREE.Group): void {
+    // 共面外轨道：沿天王星 97.77° 倾斜竖轴展开略宽的观测椭圆，保证 3 颗冰月始终在深空外圈清晰可见
+    this.uranusMoonOrbitQuat.setFromEuler(
+      new THREE.Euler(THREE.MathUtils.degToRad(-4), THREE.MathUtils.degToRad(44), this.worlds[2].tilt, 'ZYX'),
+    );
+
+    // 极克制的外圈银青虚线轨道（平时几乎隐形，悬停卫星时轻亮）
+    const orbitSegments = 128;
+    const orbitPoints: THREE.Vector3[] = [];
+    for (let i = 0; i <= orbitSegments; i++) {
+      const a = (i / orbitSegments) * Math.PI * 2;
+      orbitPoints.push(
+        new THREE.Vector3(
+          Math.cos(a) * URANUS_MOON_ORBIT_RADIUS,
+          Math.sin(a) * URANUS_MOON_ORBIT_RADIUS,
+          0,
+        ).applyQuaternion(this.uranusMoonOrbitQuat),
+      );
+    }
+    const orbitGeo = new THREE.BufferGeometry().setFromPoints(orbitPoints);
+    const orbitMat = new THREE.LineDashedMaterial({
+      color: 0x9cd8db,
+      dashSize: 0.055,
+      gapSize: 0.075,
+      transparent: true,
+      opacity: 0.11,
+      depthWrite: false,
+    });
+    const orbitLine = new THREE.Line(orbitGeo, orbitMat);
+    orbitLine.computeLineDistances();
+    this.uranusMoonOrbitMat = orbitMat;
+    this.geometries.push(orbitGeo);
+    this.materials.push(orbitMat);
+    this.uranusMoonsGroup.add(orbitLine);
+
+    const geometry = new THREE.SphereGeometry(1, 24, 18);
+    this.geometries.push(geometry);
+    this.uranusMoons = uranusMoonSpecs.map(({ phase, size, ice }, index) => {
+      const material = new THREE.ShaderMaterial({
+        uniforms: {
+          light: this.lightUniform,
+          ice: { value: new THREE.Color(ice) },
+          pattern: { value: index * 1.9 },
+        },
+        vertexShader: PLANET_VERTEX_SHADER,
+        fragmentShader: MOON_FRAGMENT_SHADER,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.scale.setScalar(size);
+      this.materials.push(material);
+      this.uranusMoonsGroup.add(mesh);
+      return { mesh, radius: URANUS_MOON_ORBIT_RADIUS, phase: THREE.MathUtils.degToRad(phase) };
+    });
+    this.uranusMoonsGroup.visible = false;
+    group.add(this.uranusMoonsGroup);
+  }
+
+  setDetailMode(detail: boolean, immediate = false): void {
+    if (detail === this.detailMode && !immediate) return;
+    this.detailMode = detail;
+    if (!detail) this.detailPointer.set(0, 0);
+    this.detailTransition = { from: this.detailPosition, elapsed: 0 };
+    if (immediate || this.motionQuery.matches) {
+      this.detailPosition = Number(detail);
+      this.detailTransition.elapsed = 0.85;
+      this.render(0);
+    }
+  }
+
+  setUranusDetailPointer(x = 0, y = 0): void {
+    this.detailPointer.set(clamp(x, -1, 1), clamp(y, -1, 1));
+  }
+
+  setSatellitesPaused(paused: boolean): void {
+    this.satellitesPaused = paused;
+  }
+
+  setUranusMilestone(index: number): void {
+    const angle = uranusTimelineAngles[index];
+    if (angle === undefined) return;
+    this.targetTimelineAngle = angle;
+    if (this.motionQuery.matches) this.render(0);
+  }
 
   setInteractiveBlocked(blocked: boolean): void {
     this.dragInteractiveBlocked = blocked;
@@ -699,6 +916,11 @@ export class SolarEngine {
       this.lastHoverEarth = false;
       this.callbacks.onEarthHoverChange?.(false);
     }
+    if (blocked) {
+      this.uranusPointer = null;
+      this.updateUranusHover(false);
+    }
+    if (this.motionQuery.matches) this.render(0);
   }
 
   private canDragEarth(): boolean {
@@ -712,13 +934,36 @@ export class SolarEngine {
   }
 
   isPointerOverEarth(clientX: number, clientY: number): boolean {
-    if (!this.canDragEarth() || !this.globes[0]) return false;
+    return this.canDragEarth() && this.hitsGlobe(0, clientX, clientY);
+  }
+
+  private hitsGlobe(index: SceneIndex, clientX: number, clientY: number): boolean {
+    const globe = this.globes[index];
+    if (!globe) return false;
     this.pointerNdc.set(
       (clientX / window.innerWidth) * 2 - 1,
       -(clientY / window.innerHeight) * 2 + 1,
     );
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    return this.raycaster.intersectObject(this.globes[0], false).length > 0;
+    return this.raycaster.intersectObject(globe, false).length > 0;
+  }
+
+  private isPointerOverUranus(x: number, y: number): boolean {
+    return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'uranus' &&
+      this.routeFrom === this.routeTo && this.hitsGlobe(2, x, y);
+  }
+
+  private updateUranusHover(hover: boolean): void {
+    if (hover === this.lastHoverUranus) return;
+    this.lastHoverUranus = hover;
+    this.callbacks.onUranusHoverChange?.(hover);
+  }
+
+  handleUranusPointerDown(x: number, y: number): boolean {
+    if (!this.isPointerOverUranus(x, y)) return false;
+    this.uranusPointer = { x, y, lastX: x, dragged: false };
+    this.updateUranusHover(true);
+    return true;
   }
 
   handlePointerDown(clientX: number, clientY: number): boolean {
@@ -730,6 +975,18 @@ export class SolarEngine {
   }
 
   handlePointerMove(clientX: number, clientY: number, isOverUi: boolean): void {
+    const pointer = this.uranusPointer;
+    if (pointer) {
+      const wasDragging = pointer.dragged;
+      pointer.dragged ||= Math.hypot(clientX - pointer.x, clientY - pointer.y) >= 5;
+      if (pointer.dragged) {
+        this.globes[2]?.rotateY((clientX - (wasDragging ? pointer.lastX : pointer.x)) * 0.012);
+        if (this.motionQuery.matches) this.render(0);
+      }
+      pointer.lastX = clientX;
+      return;
+    }
+    this.updateUranusHover(!isOverUi && this.isPointerOverUranus(clientX, clientY));
     if (!this.draggingEarth) {
       const over = !isOverUi && this.isPointerOverEarth(clientX, clientY);
       if (over !== this.lastHoverEarth) {
@@ -751,6 +1008,17 @@ export class SolarEngine {
   }
 
   handlePointerUp(clientX?: number, clientY?: number): boolean {
+    const pointer = this.uranusPointer;
+    if (pointer) {
+      this.uranusPointer = null;
+      if (clientX !== undefined && clientY !== undefined &&
+          !pointer.dragged && Math.hypot(clientX - pointer.x, clientY - pointer.y) < 5 &&
+          this.isPointerOverUranus(clientX, clientY)) {
+        this.callbacks.onPlanetClick?.();
+      }
+      this.updateUranusHover(false);
+      return true;
+    }
     if (!this.draggingEarth) return false;
     this.draggingEarth = false;
     const over =
@@ -797,10 +1065,17 @@ export class SolarEngine {
 
   flyTo(target: WorldKey, options: FlyOptions = {}): boolean {
     this.logicalWorld = target;
-    const nextIdx = this.mapWorldToSceneIndex(target);
+    const nextIdx = sceneIndex[target];
+    this.uranusPointer = null;
+    this.updateUranusHover(false);
+    if (!this.ready) {
+      this.destination = nextIdx;
+      this.dockAtDestination();
+      return false;
+    }
     if (nextIdx === 1) {
       void this.ensureMarsTexture();
-    } else {
+    } else if (nextIdx === 0) {
       void this.ensureEarth2kTextures();
     }
     const immediate = Boolean(options.immediate || this.motionQuery.matches);
@@ -820,15 +1095,37 @@ export class SolarEngine {
       return false;
     }
 
-    const willFly = nextIdx !== this.destination || this.routeFrom !== this.routeTo;
-    if (nextIdx !== this.destination && this.routeFrom === this.routeTo) {
+    const flying = this.routeFrom !== this.routeTo;
+    if (nextIdx === this.destination && !flying) {
+      this.railPosition = railIndex[target];
+      return false;
+    }
+    const reversing = flying && (nextIdx === this.routeTo || (nextIdx === this.routeFrom && !this.launch));
+    if (!reversing) {
+      this.launch = flying || this.detailPosition > 0.001 ? {
+        pos: this.camPos.clone(),
+        target: this.lookTarget.clone(),
+        velocity: this.camVelocity.clone().clampLength(0, 20),
+        fov: this.camera.fov,
+        marsBlend: this.currentMarsBlend,
+        uranusBlend: this.currentUranusBlend,
+        spacePan: this.currentSpacePan,
+        au: this.currentAu,
+      } : null;
+      this.railFrom = this.railPosition;
+      this.railTo = railIndex[target];
       this.routeFrom = this.destination;
       this.routeTo = nextIdx;
       this.flightU = 0;
       this.flightRate = options.mode === 'warp' ? 1 / 0.7 : this.cruiseRate;
+      this.updateFlightPath();
+    } else if (nextIdx === this.routeTo) {
+      this.railTo = railIndex[target];
+    } else {
+      this.railFrom = railIndex[target];
     }
     this.destination = nextIdx;
-    return willFly && this.routeFrom !== this.routeTo;
+    return this.routeFrom !== this.routeTo;
   }
 
   private dockAtDestination(): void {
@@ -836,6 +1133,8 @@ export class SolarEngine {
     this.routeTo = this.destination;
     this.flightU = 1;
     this.flightRate = 0;
+    this.launch = null;
+    this.railPosition = railIndex[this.logicalWorld];
   }
 
   private completeFlight(dt: number): void {
@@ -860,14 +1159,29 @@ export class SolarEngine {
     return dsDw * dwDu;
   }
 
-  private getDockPose(worldIdx: 0 | 1, compact: boolean, aspect: number): DockPose {
+  private getDockPose(worldIdx: SceneIndex, compact: boolean, aspect: number, detail = 0): DockPose {
     const world = this.worlds[worldIdx];
     const earth = worldIdx === 0;
-    const desktopZoom = earth ? Math.min(1.16, 0.74 * aspect) : Math.min(1.02, 0.68 * aspect);
-    const zoom = compact ? Math.min(0.62, 1.14 * aspect) : desktopZoom;
+    const uranus = worldIdx === 2;
+    // 仅对已支持双态的星球应用 detail 偏移，防止跨星飞行时残留 detailPosition 拽偏地球/火星
+    const d = uranus ? detail : 0;
+    const desktopZoom = earth
+      ? Math.min(1.16, 0.74 * aspect)
+      : uranus
+        ? Math.min(0.43, 0.30 * aspect)
+        : Math.min(1.02, 0.68 * aspect);
+    const coverZoom = compact
+      ? uranus
+        ? Math.min(0.28, aspect * 0.56)
+        : Math.min(0.62, 1.14 * aspect)
+      : desktopZoom;
+    const detailZoom = compact ? Math.min(0.235, aspect * 0.47) : 0.55;
+    const zoom = lerp(coverZoom, detailZoom, d);
     const frame = world.radius / zoom;
-    const offset = (compact ? 0.17 : earth ? 0.78 : 0.72) * aspect;
-    const offsetY = compact ? -0.29 : earth ? 0.27 : 0.11;
+    const coverX = compact ? (uranus ? 0.0 : 0.17) : earth ? 0.78 : uranus ? 0.41 : 0.72;
+    const coverY = compact ? (uranus ? -0.58 : -0.29) : earth ? 0.27 : uranus ? 0.02 : 0.11;
+    const offset = lerp(coverX, compact ? 0 : -0.82, d) * aspect;
+    const offsetY = lerp(coverY, compact ? -0.63 : 0.02, d);
     const dist = frame / Math.tan(THREE.MathUtils.degToRad(this.baseFov / 2));
     const pos = new THREE.Vector3(
       world.x - offset * frame,
@@ -876,6 +1190,25 @@ export class SolarEngine {
     );
     const target = new THREE.Vector3(pos.x, pos.y, world.z);
     return { pos, target, frame, dist };
+  }
+
+  private updateFlightPath(): void {
+    if (!this.pathGeometry || !this.pathLine) return;
+    const from = this.worldPosition(this.worlds[this.routeFrom]);
+    const to = this.worldPosition(this.worlds[this.routeTo]);
+    from.z -= 0.6;
+    to.z -= 0.6;
+    const control = this.routeFrom === 2 || this.routeTo === 2
+      ? from.clone().lerp(to, 0.5).add(new THREE.Vector3(0, -2.5, 2.8))
+      : new THREE.Vector3(0.2, -2.5, -2.2);
+    const curve = new THREE.QuadraticBezierCurve3(from, control, to);
+    const position = this.pathGeometry.getAttribute('position');
+    for (let i = 0; i <= this.pathSegments; i++) {
+      const point = curve.getPoint(i / this.pathSegments);
+      position.setXYZ(i, point.x, point.y, point.z);
+    }
+    position.needsUpdate = true;
+    this.pathLine.computeLineDistances();
   }
 
   private startLoop(): void {
@@ -918,17 +1251,37 @@ export class SolarEngine {
     if (!this.renderer || !this.ready) return;
     const compact = window.innerWidth <= 760;
     const aspect = this.camera.aspect;
-    const earthDock = this.getDockPose(0, compact, aspect);
-    const marsDock = this.getDockPose(1, compact, aspect);
     const flying = this.routeFrom !== this.routeTo;
+    const narrowUranusFlight = compact && (this.routeFrom === 2 || this.routeTo === 2);
     const home = this.worlds[0];
     const marsWorld = this.worlds[1];
+    const fromWorld = this.worlds[this.routeFrom];
+    const toWorld = this.worlds[this.routeTo];
+    const detail = this.detailTransition;
+    detail.elapsed = Math.min(0.85, detail.elapsed + dt);
+    this.detailPosition = lerp(detail.from, Number(this.detailMode), smootherstep(detail.elapsed, 0, 0.85));
+    this.updateUranusDetailMotion(dt, !flying && this.logicalWorld === 'uranus', compact);
+    const earthDock = this.getDockPose(0, compact, aspect);
+    const marsDock = this.getDockPose(1, compact, aspect);
 
     const s = flying ? this.easeFlight(this.flightU) : 1;
-    const marsBlend = flying ? lerp(this.routeFrom, this.routeTo, s) : this.destination;
+    const fromMars = this.launch?.marsBlend ?? Number(this.routeFrom === 1);
+    const toMars = Number(this.routeTo === 1);
+    const marsBlend = lerp(fromMars, toMars, s);
+    const fromUranus = this.launch?.uranusBlend ?? Number(this.routeFrom === 2);
+    const toUranus = Number(this.routeTo === 2);
+    const uranusBlend = lerp(fromUranus, toUranus, s);
+    const fromPan = this.launch?.spacePan ?? worldSpacePan[this.routeFrom];
+    const toPan = worldSpacePan[this.routeTo];
+    const spacePan = lerp(fromPan, toPan, s);
+    const flightDir = this.routeTo > this.routeFrom ? 1 : -1;
+    const flightVelocity =
+      flying && !this.motionQuery.matches
+        ? flightDir * this.easeFlightDerivative(this.flightU) * this.flightRate
+        : 0;
     const marsVelocity =
       flying && !this.motionQuery.matches
-        ? (this.routeTo - this.routeFrom) *
+        ? (toMars - fromMars) *
           this.easeFlightDerivative(this.flightU) *
           this.flightRate
         : 0;
@@ -937,10 +1290,20 @@ export class SolarEngine {
     const warpFactor = flying ? Math.pow(Math.sin(Math.PI * warpedTime), 1.45) : 0;
 
     if (!flying) {
-      const dock = this.destination === 0 ? earthDock : marsDock;
+      const dock = this.getDockPose(this.destination, compact, aspect, this.detailPosition);
       this.camPos.copy(dock.pos);
       this.lookTarget.copy(dock.target);
-    } else if (this.routeFrom === 0 && this.routeTo === 1) {
+      if (this.destination === 2) {
+        // Move the camera and its target together, keeping the rim and ring in the same plane.
+        const worldPerPixel = (2 * dock.frame / window.innerHeight) * this.detailPosition;
+        const x = -3.6 * worldPerPixel * this.detailDrift.x;
+        const y = 2.6 * worldPerPixel * this.detailDrift.y;
+        this.camPos.x += x;
+        this.camPos.y += y;
+        this.lookTarget.x += x;
+        this.lookTarget.y += y;
+      }
+    } else if (!this.launch && this.routeFrom === 0 && this.routeTo === 1 && !this.detailMode) {
       const cp1 = new THREE.Vector3(
         home.x - 1.5,
         home.y + 1.45,
@@ -957,7 +1320,7 @@ export class SolarEngine {
       const lcp1 = new THREE.Vector3(home.x + 0.8, home.y - 0.3, home.z - 1.5);
       const lcp2 = new THREE.Vector3(marsWorld.x + 0.35, marsWorld.y + 0.15, marsWorld.z);
       evalCubic(earthDock.target, lcp1, lcp2, marsDock.target, lookS, this.lookTarget);
-    } else {
+    } else if (!this.launch && this.routeFrom === 1 && this.routeTo === 0 && !this.detailMode) {
       const cp1 = new THREE.Vector3(
         marsWorld.x + 1.8,
         marsWorld.y + 1.35,
@@ -974,6 +1337,27 @@ export class SolarEngine {
       const lcp1 = new THREE.Vector3(marsWorld.x - 2.2, marsWorld.y + 0.1, marsWorld.z + 2.4);
       const lcp2 = new THREE.Vector3(earthDock.target.x + 0.35, earthDock.target.y, home.z);
       evalCubic(marsDock.target, lcp1, lcp2, earthDock.target, lookS, this.lookTarget);
+    } else {
+      const from = this.launch ?? this.getDockPose(this.routeFrom, compact, aspect);
+      const to = this.getDockPose(this.routeTo, compact, aspect, this.destination === this.routeTo ? this.detailPosition : 0);
+      // Portrait viewports need more room for the two discs during the camera handoff.
+      const lift = narrowUranusFlight
+        ? Math.max(25, Math.abs(from.pos.x - to.pos.x) * 1.25) * Math.max(1, 0.46 / aspect)
+        : Math.min(4, 1.8 + from.pos.distanceTo(to.pos) * 0.05);
+      const turn = narrowUranusFlight ? 0.08 : 0.36;
+      // Keep the cruise arc in front of both worlds before descending to the destination.
+      const cruiseZ = Math.max(from.pos.z, to.pos.z) + lift;
+      const cp1 = this.launch
+        ? from.pos.clone().addScaledVector(this.launch.velocity, 0.15)
+        : new THREE.Vector3(lerp(from.pos.x, to.pos.x, turn), from.pos.y + 1.35, cruiseZ);
+      const cp2 = new THREE.Vector3(lerp(from.pos.x, to.pos.x, 1 - turn), to.pos.y + 1.1, cruiseZ);
+      evalCubic(from.pos, cp1, cp2, to.pos, s, this.camPos);
+      this.lookTarget.copy(from.target).lerp(to.target, s);
+      // Ease away from the dock framing while the camera passes between the worlds.
+      const midFlight = Math.sin(Math.PI * s);
+      if (!narrowUranusFlight) {
+        this.lookTarget.x = lerp(this.lookTarget.x, lerp(fromWorld.x, toWorld.x, s), midFlight * 0.45);
+      }
     }
 
     if (this.hasInitializedCam && dt > 0.0001) {
@@ -984,7 +1368,8 @@ export class SolarEngine {
     this.prevCamPos.copy(this.camPos);
     this.hasInitializedCam = true;
 
-    const nextFov = this.baseFov + 13.5 * warpFactor;
+    const nextFov = this.baseFov + (narrowUranusFlight ? 22 : 13.5) * warpFactor +
+      (this.launch ? (this.launch.fov - this.baseFov) * (1 - s) : 0);
     if (Math.abs(this.camera.fov - nextFov) > 0.02) {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
@@ -1016,7 +1401,7 @@ export class SolarEngine {
       this.globes[0].rotation.y = this.localHourToEarthSpin(this.smoothSolarHour);
     }
 
-    this.tempLight.copy(home.lightDir).lerp(marsWorld.lightDir, marsBlend).normalize();
+    this.tempLight.copy(fromWorld.lightDir).lerp(toWorld.lightDir, s).normalize();
     if (flying) {
       const sweepAngle = Math.sin(Math.PI * s) * (this.routeTo > this.routeFrom ? 0.26 : -0.26);
       this.tempSweepLight
@@ -1029,7 +1414,15 @@ export class SolarEngine {
       this.lightUniform.value.copy(this.tempSweepLight);
     } else {
       this.lightUniform.value.copy(this.tempLight);
+      if (this.destination === 2) {
+        this.lightUniform.value.lerp(this.tempSweepLight.set(0.84, 0.20, -0.46).normalize(), this.detailPosition).normalize();
+      }
     }
+    this.ringSunDirection.copy(this.lightUniform.value).applyQuaternion(this.camera.quaternion);
+    this.updateUranusTimeline(dt, !compact && aspect >= 1.1 && !flying &&
+      this.logicalWorld === 'uranus' && this.detailMode && this.detailPosition > 0.999 &&
+      !this.dragInteractiveBlocked);
+    if (flying || this.destination === 2) this.globes[2]?.rotateY(dt * 0.04);
 
     // 生长式三维贝塞尔虚线航道
     if (this.pathLine && this.pathGeometry) {
@@ -1037,8 +1430,7 @@ export class SolarEngine {
       if (flying && warpFactor > 0.02) {
         const head = smootherstep(this.flightU, 0.06, 0.52);
         const tail = smootherstep(this.flightU, 0.42, 0.86);
-        const [startFrac, endFrac] =
-          this.routeTo > this.routeFrom ? [tail, head] : [1 - head, 1 - tail];
+        const [startFrac, endFrac] = [tail, head];
         const startIdx = Math.floor(startFrac * this.pathSegments);
         const count = Math.max(0, Math.ceil((endFrac - startFrac) * this.pathSegments) + 1);
         this.pathGeometry.setDrawRange(startIdx, count);
@@ -1051,7 +1443,7 @@ export class SolarEngine {
 
     // 远方十字星芒融化
     for (const { sprite, world } of this.flares) {
-      if (!flying) {
+      if (!flying || (world !== fromWorld && world !== toWorld)) {
         sprite.visible = false;
         continue;
       }
@@ -1076,7 +1468,8 @@ export class SolarEngine {
           .multiplyScalar(0.14 + speedMag * 0.068 * warpFactor);
         this.streakHeadColor
           .copy(this.streakColorEarth)
-          .lerp(this.streakColorMars, marsBlend);
+          .lerp(this.streakColorMars, marsBlend)
+          .lerp(this.streakColorUranus, uranusBlend);
         const posAttr = this.streakGeom.attributes.position as THREE.BufferAttribute;
         const colAttr = this.streakGeom.attributes.color as THREE.BufferAttribute;
         const arr = posAttr.array as Float32Array;
@@ -1112,8 +1505,23 @@ export class SolarEngine {
     const distToGoal = Math.abs(goal - this.flightU);
     const plateOpacity = flying ? smoothstep(distToGoal, 0.03, 0.24) * 0.78 : 1;
     const au = flying
-      ? lerp(this.worlds[this.routeFrom].au, this.worlds[this.routeTo].au, s)
+      ? lerp(this.launch?.au ?? fromWorld.au, toWorld.au, s)
       : this.worlds[this.destination].au;
+    this.currentAu = au;
+    this.currentMarsBlend = marsBlend;
+    this.currentUranusBlend = uranusBlend;
+    this.currentSpacePan = spacePan;
+    if (flying) this.railPosition = lerp(this.railFrom, this.railTo, s);
+    if (this.logicalWorld === 'uranus' && !this.satellitesPaused) this.satelliteElapsed += dt;
+    // 移动端同步隐藏 3D 卫星组，防止小屏下球体误入标题区域
+    this.uranusMoonsGroup.visible = !compact && this.logicalWorld === 'uranus' && !flying &&
+      !this.dragInteractiveBlocked && !this.detailMode && this.detailPosition < 0.001;
+    if (this.uranusMoonOrbitMat) {
+      const targetOrbitOpacity = this.satellitesPaused ? 0.34 : 0.11;
+      const k = dt > 0 ? 1 - Math.exp(-dt * 10) : 1;
+      this.uranusMoonOrbitMat.opacity += (targetOrbitOpacity - this.uranusMoonOrbitMat.opacity) * k;
+    }
+    if (this.uranusMoonsGroup.visible) this.updateUranusMoons(true);
 
     const activeHour = wrapHour(
       this.solarMode === 'manual' ? this.targetSolarHour : this.smoothSolarHour,
@@ -1140,7 +1548,11 @@ export class SolarEngine {
     this.callbacks.onTelemetry?.({
       flying,
       marsBlend,
+      uranusBlend,
+      spacePan,
+      flightVelocity,
       marsVelocity,
+      railPosition: this.railPosition,
       au,
       plateOpacity,
       solarHour: activeHour,
@@ -1151,6 +1563,103 @@ export class SolarEngine {
     });
 
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private updateUranusDetailMotion(dt: number, docked: boolean, compact: boolean): void {
+    if (!docked || this.motionQuery.matches) {
+      this.detailDrift.set(0, 0);
+      this.uranusRimGain.value = 1;
+      return;
+    }
+
+    const active = this.detailMode && !this.dragInteractiveBlocked;
+    if (active) this.detailBreathElapsed = (this.detailBreathElapsed + dt) % 16;
+    const pulse = Math.sin(this.detailBreathElapsed * Math.PI / 8);
+    this.uranusRimGain.value = 1 + 0.24 * pulse * this.detailPosition;
+
+    const response = 1 - Math.exp(-dt * 6);
+    const trackPointer = active && !compact;
+    this.detailDrift.x = lerp(this.detailDrift.x, trackPointer ? this.detailPointer.x : 0, response);
+    this.detailDrift.y = lerp(this.detailDrift.y, trackPointer ? this.detailPointer.y : 0, response);
+  }
+
+  private updateUranusTimeline(dt: number, visible: boolean): void {
+    this.ringTimelineStrength.value = Number(visible);
+    if (!visible) {
+      if (this.timelineViewport) this.callbacks.onUranusTimeline?.([]);
+      this.timelineViewport = '';
+      return;
+    }
+    const response = dt > 0 ? 1 - Math.exp(-dt * 10) : 1;
+    this.timelineAngle = lerp(this.timelineAngle, this.targetTimelineAngle, response);
+    this.ringTimelineDirection.set(Math.cos(this.timelineAngle), Math.sin(this.timelineAngle));
+
+    const rings = this.uranusRings;
+    const viewport = `${window.innerWidth}x${window.innerHeight}`;
+    const sameProjection = this.timelineViewport === viewport &&
+      this.timelineCameraPosition.distanceToSquared(this.camera.position) < 0.00000016;
+    if (!rings || sameProjection || !this.callbacks.onUranusTimeline) return;
+    this.timelineViewport = viewport;
+    this.timelineCameraPosition.copy(this.camera.position);
+    this.camera.updateMatrixWorld();
+    const points = uranusTimelineAngles.map((angle) => {
+      this.timelinePoint.set(Math.cos(angle) * URANUS_TIMELINE_RADIUS, Math.sin(angle) * URANUS_TIMELINE_RADIUS, 0);
+      rings.localToWorld(this.timelinePoint).project(this.camera);
+      return {
+        x: (this.timelinePoint.x + 1) * window.innerWidth / 2,
+        y: (1 - this.timelinePoint.y) * window.innerHeight / 2,
+      };
+    });
+    this.callbacks.onUranusTimeline(points);
+  }
+
+  private updateUranusMoons(projectLabels: boolean): void {
+    for (const moon of this.uranusMoons) {
+      const angle = moon.phase + this.satelliteElapsed * 0.045;
+      moon.mesh.position
+        .set(Math.cos(angle) * moon.radius, Math.sin(angle) * moon.radius, 0)
+        .applyQuaternion(this.uranusMoonOrbitQuat);
+      moon.mesh.rotation.y = angle;
+    }
+    if (!projectLabels || !this.callbacks.onUranusSatellites) return;
+
+    const world = this.worlds[2];
+    this.camera.updateMatrixWorld();
+    this.uranusOffset.set(world.x, world.y, world.z).sub(this.camera.position);
+    this.uranusScreenCenter.set(world.x, world.y, world.z).project(this.camera);
+    const centerPx = (this.uranusScreenCenter.x + 1) * window.innerWidth / 2;
+    const focalLength = window.innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
+    const points = this.uranusMoons.map(({ mesh }) => {
+      mesh.getWorldPosition(this.satellitePoint);
+      const depth = this.camera.position.z - this.satellitePoint.z;
+      const moonRadius = mesh.scale.x * world.radius;
+      const distance = this.satelliteRay.subVectors(this.satellitePoint, this.camera.position).length();
+      const closest = this.uranusOffset.dot(this.satelliteRay.divideScalar(distance));
+      // The render depth handles the eclipse. Labels follow only visible bodies.
+      const occulted = closest > 0 && closest < distance &&
+        this.uranusOffset.lengthSq() - closest * closest < (world.radius - moonRadius * 0.4) ** 2;
+      const { x, y, z } = this.satellitePoint.project(this.camera);
+      const px = (x + 1) * window.innerWidth / 2;
+      const py = (1 - y) * window.innerHeight / 2;
+      const diameter = depth > 0 ? 2 * moonRadius * focalLength / depth : 0;
+      const margin = Math.max(14, diameter / 2);
+      const naturalSide: 'left' | 'right' = px >= centerPx ? 'right' : 'left';
+      const side: 'left' | 'right' =
+        naturalSide === 'right' && px > window.innerWidth - 140
+          ? 'left'
+          : naturalSide === 'left' && px < 220
+            ? 'right'
+            : naturalSide;
+      return {
+        x: px,
+        y: py,
+        diameter,
+        side,
+        visible: depth > 0 && !occulted && z > -1 && z < 1 &&
+          px > 140 && px < window.innerWidth - margin && py > 56 && py < window.innerHeight - margin,
+      };
+    });
+    this.callbacks.onUranusSatellites(points);
   }
 
   dispose(): void {

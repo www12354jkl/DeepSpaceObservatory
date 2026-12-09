@@ -1,4 +1,4 @@
-export type WorldKey = 'earth' | 'moon' | 'mars' | 'saturn';
+export type WorldKey = 'earth' | 'moon' | 'mars' | 'saturn' | 'uranus';
 
 export interface WorldMeta {
   key: WorldKey;
@@ -69,10 +69,22 @@ export const WORLDS: Record<WorldKey, WorldMeta> = {
     accent: '#eed59b',
     kind: 'planet',
   },
+  uranus: {
+    key: 'uranus',
+    name: 'Uranus',
+    catalog: 'URANUS',
+    section: 'About',
+    heading: 'Uranus',
+    intro: 'About · Revolving at 97.77°',
+    route: '/uranus',
+    au: 19.22,
+    accent: '#9cd8db',
+    kind: 'planet',
+  },
 };
 
 /** 太阳系主干行星（不含作为地球卫星的月球） */
-export const MAIN_PLANETS: WorldMeta[] = [WORLDS.earth, WORLDS.mars, WORLDS.saturn];
+export const MAIN_PLANETS: WorldMeta[] = [WORLDS.earth, WORLDS.mars, WORLDS.saturn, WORLDS.uranus];
 
 /** 地球从属卫星 */
 export const EARTH_SATELLITES: WorldMeta[] = [WORLDS.moon];

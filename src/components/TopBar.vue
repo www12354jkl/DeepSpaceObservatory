@@ -66,9 +66,9 @@ const { toggleStarMap } = useFlight();
   color: transparent;
   background: linear-gradient(
     145deg,
-    color-mix(in srgb, #eafaff, #fff1d8 var(--mars-tint, 0%)) 8%,
-    color-mix(in srgb, #7acbff, #ffac77 var(--mars-tint, 0%)) 52%,
-    color-mix(in srgb, #587bed, #ed657f var(--mars-tint, 0%)) 92%
+    color-mix(in srgb, color-mix(in srgb, #eafaff, #fff1d8 var(--mars-tint, 0%)), #f0ffff var(--uranus-tint, 0%)) 8%,
+    color-mix(in srgb, color-mix(in srgb, #7acbff, #ffac77 var(--mars-tint, 0%)), #9cd8db var(--uranus-tint, 0%)) 52%,
+    color-mix(in srgb, color-mix(in srgb, #587bed, #ed657f var(--mars-tint, 0%)), #4d8298 var(--uranus-tint, 0%)) 92%
   );
   background-clip: text;
 }

@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { RouterLink } from 'vue-router';
 import { CometField, type CometKind } from '@/scene/CometField';
-import { SolarEngine } from '@/scene/SolarEngine';
+import { SolarEngine, type ScreenPoint, type TimelinePoint } from '@/scene/SolarEngine';
 import { useFlight } from '@/composables/useFlight';
 import { useSolarClock } from '@/composables/useSolarClock';
+import { useOrbitalView } from '@/composables/useOrbitalView';
+import { useUranusTimeline } from '@/composables/useUranusTimeline';
+import { profile } from '@/data/profile';
 
 const starsCanvasRef = ref<HTMLCanvasElement | null>(null);
 const cometCanvasRef = ref<HTMLCanvasElement | null>(null);
@@ -15,6 +19,7 @@ const planetCanvasRef = ref<HTMLCanvasElement | null>(null);
 const {
   currentWorld,
   isFlying,
+  isDetailView,
   flightMode,
   isStarMapOpen,
   sceneReady,
@@ -26,6 +31,14 @@ const {
   setEarthDragState,
 } = useFlight();
 const { registerBridge, syncFromEngine, notifyInteraction } = useSolarClock();
+const { toggleDetail } = useOrbitalView();
+const { selectedMilestone, selectMilestone } = useUranusTimeline();
+const satellitePoints = ref<ScreenPoint[]>([]);
+const timelinePoints = ref<TimelinePoint[]>([]);
+const uranusHovered = ref(false);
+const showUranusOverlay = computed(() => currentWorld.value === 'uranus' &&
+  sceneReady.value && !isFlying.value && !isStarMapOpen.value);
+let uranusPointerId: number | null = null;
 
 const accentStars = [
   { x: 14, y: 19, size: 2, period: 7.4, delay: -5.7, drift: 0 },
@@ -74,6 +87,8 @@ let starLayers: StarLayer[] = [];
 let engine: SolarEngine | null = null;
 let cometField: CometField | null = null;
 let previousTint = -1;
+let previousUranusTint = -1;
+let previousRailPosition = '';
 let isDraggingEarth = false;
 let previousPointer: { x: number; y: number; time: number } | undefined;
 let tailTimer: number | undefined;
@@ -285,12 +300,22 @@ function handleResize() {
   engine?.resize(window.innerWidth, window.innerHeight);
 }
 
-const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, dialog';
+const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, .dossier, dialog';
+
+function pauseSatellites(paused: boolean) {
+  engine?.setSatellitesPaused(paused || isStarMapOpen.value);
+}
 
 function handlePointerDown(event: PointerEvent) {
   if (event.button !== 0 || !engine) return;
   const target = event.target as HTMLElement | null;
   if (target?.closest(UI_SELECTOR)) return;
+  if (uranusPointerId !== null) return;
+  if (engine.handleUranusPointerDown(event.clientX, event.clientY)) {
+    uranusPointerId = event.pointerId;
+    document.documentElement.dataset.uranusPointer = 'active';
+    return;
+  }
   if (engine.handlePointerDown(event.clientX, event.clientY)) {
     isDraggingEarth = true;
     previousPointer = undefined;
@@ -307,6 +332,7 @@ function updatePointerStars(event: PointerEvent) {
 
   const nx = 0.5 - event.clientX / window.innerWidth;
   const ny = 0.5 - event.clientY / window.innerHeight;
+  if (isDetailView.value) engine?.setUranusDetailPointer(-2 * nx, -2 * ny);
   inertia.targetCursorX = nx;
   inertia.targetCursorY = ny;
   ensureInertiaLoop();
@@ -335,12 +361,13 @@ function updatePointerStars(event: PointerEvent) {
 }
 
 function handlePointerMove(event: PointerEvent) {
+  if (uranusPointerId !== null && event.pointerId !== uranusPointerId) return;
   if (
     event.pointerType === 'mouse' &&
     pointerMotion.matches &&
     !isStarMapOpen.value &&
     !isFlying.value &&
-    !isDraggingEarth
+    !isDraggingEarth && uranusPointerId === null
   ) {
     updatePointerStars(event);
   }
@@ -352,6 +379,7 @@ function handlePointerMove(event: PointerEvent) {
 }
 
 function resetPointerDrift() {
+  engine?.setUranusDetailPointer();
   previousPointer = undefined;
   window.clearTimeout(tailTimer);
   accentSkyRef.value?.style.removeProperty('--cursor-x');
@@ -363,6 +391,12 @@ function resetPointerDrift() {
 }
 
 function handlePointerUp(event: PointerEvent) {
+  if (uranusPointerId === event.pointerId) {
+    uranusPointerId = null;
+    engine?.handlePointerUp(event.clientX, event.clientY);
+    delete document.documentElement.dataset.uranusPointer;
+    return;
+  }
   if (!engine || !isDraggingEarth) return;
   isDraggingEarth = false;
   previousPointer = undefined;
@@ -370,7 +404,13 @@ function handlePointerUp(event: PointerEvent) {
   engine.handlePointerUp(event.clientX, event.clientY);
 }
 
-function handlePointerCancel() {
+function handlePointerCancel(event: PointerEvent) {
+  if (uranusPointerId === event.pointerId) {
+    uranusPointerId = null;
+    engine?.handlePointerUp();
+    delete document.documentElement.dataset.uranusPointer;
+    return;
+  }
   if (!engine || !isDraggingEarth) return;
   isDraggingEarth = false;
   previousPointer = undefined;
@@ -427,7 +467,17 @@ onMounted(() => {
         document.documentElement.style.setProperty('--flight-progress', t.marsBlend.toFixed(4));
         previousTint = t.marsBlend;
       }
-      updateBackgroundInertia(t.marsBlend, t.marsVelocity);
+      if (t.uranusBlend !== previousUranusTint && (!t.flying || Math.abs(t.uranusBlend - previousUranusTint) > 0.0005)) {
+        document.documentElement.style.setProperty('--uranus-tint', `${(t.uranusBlend * 100).toFixed(2)}%`);
+        document.documentElement.style.setProperty('--uranus-progress', t.uranusBlend.toFixed(4));
+        previousUranusTint = t.uranusBlend;
+      }
+      updateBackgroundInertia(t.spacePan, t.flightVelocity);
+      const railPosition = t.railPosition.toFixed(4);
+      if (railPosition !== previousRailPosition) {
+        document.documentElement.style.setProperty('--rail-position', railPosition);
+        previousRailPosition = railPosition;
+      }
       if (t.flying) {
         document.documentElement.style.setProperty('--plate-fly-opacity', t.plateOpacity.toFixed(3));
         setTransitAu(t.au);
@@ -450,6 +500,17 @@ onMounted(() => {
         setEarthDragState(hovering ? 'ready' : '');
       }
     },
+    onUranusHoverChange: (hovering) => {
+      uranusHovered.value = hovering;
+      if (uranusPointerId !== null) return;
+      if (hovering) document.documentElement.dataset.uranusPointer = 'ready';
+      else delete document.documentElement.dataset.uranusPointer;
+    },
+    onPlanetClick: toggleDetail,
+    onUranusSatellites: (points) => {
+      if (window.innerWidth > 760 && showUranusOverlay.value) satellitePoints.value = points;
+    },
+    onUranusTimeline: (points) => { timelinePoints.value = points; },
   });
 
   registerBridge({
@@ -457,12 +518,15 @@ onMounted(() => {
     setMode: (mode) => engine?.setSolarMode(mode),
   });
 
+  engine.setUranusMilestone(selectedMilestone.value);
+  engine.setDetailMode(isDetailView.value, true);
   void engine.mount(planetCanvasRef.value, currentWorld.value);
   window.addEventListener('resize', handleResize);
   window.addEventListener('pointerdown', handlePointerDown);
   window.addEventListener('pointermove', handlePointerMove);
   window.addEventListener('pointerup', handlePointerUp);
   window.addEventListener('pointercancel', handlePointerCancel);
+  window.addEventListener('blur', resetPointerDrift);
   document.documentElement.addEventListener('pointerleave', resetPointerDrift);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   pointerMotion.addEventListener('change', resetPointerDrift);
@@ -470,14 +534,34 @@ onMounted(() => {
 });
 
 watch(currentWorld, (next) => {
+  uranusPointerId = null;
+  uranusHovered.value = false;
+  delete document.documentElement.dataset.uranusPointer;
+  pauseSatellites(false);
   cometField?.setWorld(next);
   if (!engine) return;
   const startedFlying = engine.flyTo(next, { mode: flightMode.value });
   setFlying(startedFlying);
 });
 
+watch(isDetailView, (detail) => {
+  engine?.setDetailMode(detail);
+  pauseSatellites(false);
+});
+
+watch(selectedMilestone, (index) => engine?.setUranusMilestone(index));
+
+watch([showUranusOverlay, isDetailView], ([visible, detail]) => {
+  if (!visible || detail) satellitePoints.value = [];
+}, { flush: 'sync' });
+
 watch(isStarMapOpen, (open) => {
   engine?.setInteractiveBlocked(open);
+  if (open) {
+    uranusPointerId = null;
+    delete document.documentElement.dataset.uranusPointer;
+  }
+  pauseSatellites(false);
   if (open) resetPointerDrift();
   syncCometPause();
 });
@@ -493,6 +577,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', handlePointerMove);
   window.removeEventListener('pointerup', handlePointerUp);
   window.removeEventListener('pointercancel', handlePointerCancel);
+  window.removeEventListener('blur', resetPointerDrift);
   document.documentElement.removeEventListener('pointerleave', resetPointerDrift);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   pointerMotion.removeEventListener('change', resetPointerDrift);
@@ -514,6 +599,7 @@ onBeforeUnmount(() => {
   registerBridge(null);
   engine?.dispose();
   engine = null;
+  delete document.documentElement.dataset.uranusPointer;
 });
 </script>
 
@@ -521,6 +607,7 @@ onBeforeUnmount(() => {
   <div ref="starfieldRef" class="starfield" aria-hidden="true">
     <img class="layer-galaxy" src="/textures/deep-sky.webp" alt="" fetchpriority="high" />
     <div class="layer-galaxy-veil" />
+    <div class="layer-galaxy-veil is-uranus" />
     <canvas ref="starsCanvasRef" class="layer-stars" />
     <canvas ref="cometCanvasRef" class="layer-comets" />
     <canvas ref="dustCanvasRef" class="layer-dust" />
@@ -544,6 +631,63 @@ onBeforeUnmount(() => {
     :class="{ 'is-dimmed': isStarMapOpen }"
     aria-hidden="true"
   />
+  <div v-if="showUranusOverlay && !isDetailView" class="uranus-overlay">
+    <template v-for="(moon, index) in profile.satellites" :key="moon.name">
+      <component
+        :is="moon.href ? 'a' : RouterLink"
+        v-if="satellitePoints[index]?.visible"
+        v-bind="moon.href
+          ? { href: moon.href, target: moon.signal === 'GitHub' ? '_blank' : undefined, rel: 'noreferrer' }
+          : { to: { path: '/uranus/profile', hash: moon.hash } }"
+        class="uranus-satellite"
+        :aria-label="`${moon.name} · ${moon.signal}`"
+        :style="{
+          left: satellitePoints[index]!.x + 'px',
+          top: satellitePoints[index]!.y + 'px',
+          '--moon-target': Math.max(22, Math.round(satellitePoints[index]!.diameter + 8)) + 'px',
+        }"
+        @mouseenter="pauseSatellites(true)"
+        @mouseleave="pauseSatellites(false)"
+        @focus="pauseSatellites(true)"
+        @blur="pauseSatellites(false)"
+      >
+        <span class="uranus-satellite-target" aria-hidden="true" />
+        <Transition name="uranus-label" mode="out-in">
+          <span :key="satellitePoints[index]!.side" class="uranus-satellite-label" :class="`is-${satellitePoints[index]!.side}`">
+            <strong>{{ moon.name }}</strong> · {{ moon.signal }}
+          </span>
+        </Transition>
+      </component>
+    </template>
+    <p class="uranus-tilt">Axial tilt 97.77° <span>· Click to enter · Drag to spin</span></p>
+  </div>
+  <div
+    v-if="showUranusOverlay && isDetailView && timelinePoints.length"
+    class="uranus-overlay"
+    role="group"
+    lang="en"
+    aria-label="Uranus ring timeline"
+  >
+    <template v-for="(milestone, index) in profile.trajectory" :key="milestone.year">
+      <button
+        v-if="timelinePoints[index]"
+        type="button"
+        class="uranus-milestone"
+        :aria-label="`${milestone.year}: ${milestone.entry}`"
+        :aria-pressed="index === selectedMilestone"
+        :aria-controls="`uranus-year-${milestone.year}`"
+        :style="{ left: `${timelinePoints[index].x}px`, top: `${timelinePoints[index].y}px` }"
+        @click="selectMilestone(index, true)"
+      >
+        {{ milestone.year }}
+      </button>
+    </template>
+  </div>
+  <Transition name="uranus-overlay">
+    <span v-if="showUranusOverlay && isDetailView && uranusHovered" class="uranus-return-hint" aria-hidden="true">
+      Click planet to return
+    </span>
+  </Transition>
 </template>
 
 <style scoped>
@@ -592,6 +736,13 @@ onBeforeUnmount(() => {
     radial-gradient(ellipse at 64% 52%, rgba(92, 38, 22, 0.28), transparent 62%),
     radial-gradient(ellipse at 32% 66%, rgba(12, 8, 12, 0.34), transparent 58%);
   opacity: var(--flight-progress, 0);
+}
+
+.layer-galaxy-veil.is-uranus {
+  background:
+    radial-gradient(ellipse at 68% 48%, rgba(44, 120, 134, 0.22), transparent 60%),
+    radial-gradient(ellipse at 28% 72%, rgba(12, 38, 52, 0.24), transparent 58%);
+  opacity: var(--uranus-progress, 0);
 }
 
 .layer-stars,
@@ -681,7 +832,145 @@ onBeforeUnmount(() => {
   opacity: 0.52;
 }
 
+.uranus-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.uranus-milestone {
+  position: absolute;
+  min-height: 38px;
+  padding: 0 8px 0 26px;
+  transform: translate(-13px, -50%);
+  pointer-events: auto;
+  color: #b3cad4;
+  font: 500 15px/1.2 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 8px #04070e, 0 1px 14px #04070e;
+}
+
+.uranus-milestone::before {
+  content: '';
+  position: absolute;
+  inset: 50% auto auto 12px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid #b3cad4;
+  border-radius: 50%;
+  background: #10242c;
+  transform: translate(-50%, -50%);
+}
+
+.uranus-milestone:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  color: var(--accent);
+}
+
+.uranus-milestone[aria-pressed="true"]::before {
+  background: #e4ffff;
+  border-color: #e4ffff;
+  box-shadow: 0 0 9px 2px #9cd8dbb3;
+}
+
+.uranus-satellite {
+  position: absolute;
+  width: var(--moon-target);
+  height: var(--moon-target);
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  color: #cfe4ec;
+  font: italic 12.5px/1.25 var(--font-ui);
+  letter-spacing: 0.025em;
+  text-decoration: none;
+  text-shadow: 0 1px 10px #04070e, 0 0 16px #04070e;
+  white-space: nowrap;
+  transition: color 180ms ease;
+}
+
+.uranus-satellite-target {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  box-shadow: 0 0 12px rgba(156, 216, 219, 0.22);
+  transition: box-shadow 200ms ease, outline-color 200ms ease;
+}
+
+.uranus-satellite-label {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(4, 9, 18, 0.42);
+  border: 1px solid transparent;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.uranus-satellite-label.is-left { right: calc(100% + 8px); }
+.uranus-satellite-label.is-right { left: calc(100% + 8px); }
+
+.uranus-label-leave-active { transition: opacity 110ms ease-in; }
+.uranus-label-enter-active { transition: opacity 150ms ease-out; }
+.uranus-label-leave-to, .uranus-label-enter-from { opacity: 0; }
+
+.uranus-satellite-label strong {
+  font-weight: 500;
+  font-style: normal;
+  color: #edf9fb;
+}
+
+.uranus-satellite:is(:hover, :focus-visible) .uranus-satellite-target {
+  outline: 1px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 3px;
+  box-shadow: 0 0 16px rgba(156, 216, 219, 0.48);
+}
+
+.uranus-satellite:is(:hover, :focus-visible) .uranus-satellite-label {
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  background: rgba(7, 16, 28, 0.72);
+}
+
+.uranus-satellite:hover, .uranus-satellite:focus-visible { color: var(--accent); }
+
+.uranus-tilt, .uranus-return-hint {
+  position: fixed;
+  bottom: clamp(60px, 7svh, 92px);
+  right: var(--gutter);
+  z-index: 5;
+  margin: 0;
+  color: var(--accent);
+  font: italic 13px/1.4 var(--font-ui);
+  pointer-events: none;
+  text-shadow: 0 1px 12px #04070e;
+}
+
+.uranus-return-hint {
+  right: auto;
+  left: var(--gutter);
+  bottom: clamp(54px, 8svh, 88px);
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(156, 216, 219, 0.28);
+  background: rgba(5, 11, 22, 0.62);
+}
+.uranus-overlay-enter-active, .uranus-overlay-leave-active { transition: opacity 220ms ease; }
+.uranus-overlay-enter-from, .uranus-overlay-leave-to { opacity: 0; }
+
+:global(:root[data-uranus-pointer="ready"] body) { cursor: grab; }
+:global(:root[data-uranus-pointer="active"] body) { cursor: grabbing; user-select: none; }
+
 @media (max-width: 760px) {
+  .uranus-satellite, .uranus-return-hint { display: none; }
+  .uranus-tilt {
+    top: 66px;
+    right: var(--gutter);
+    bottom: auto;
+    font-size: 11.5px;
+    opacity: 0.78;
+  }
+  .uranus-tilt span { display: none; }
   .layer-galaxy {
     object-position: 56% center;
     opacity: 0.82;
@@ -689,6 +978,8 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .uranus-overlay-enter-active, .uranus-overlay-leave-active,
+  .uranus-label-enter-active, .uranus-label-leave-active { transition: none; }
   .layer-galaxy {
     transform: none;
   }

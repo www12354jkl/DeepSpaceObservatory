@@ -6,6 +6,7 @@ export type EarthDragState = '' | 'ready' | 'active';
 
 const currentWorld = ref<WorldKey>('earth');
 const isFlying = ref(false);
+const isDetailView = ref(false);
 const flightMode = ref<FlightSpeedMode>('cruise');
 const isStarMapOpen = ref(false);
 const sceneReady = ref(false);
@@ -68,6 +69,7 @@ export function useFlight() {
     currentWorld,
     worldMeta,
     isFlying,
+    isDetailView,
     flightMode,
     isStarMapOpen,
     sceneReady,

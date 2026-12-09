@@ -48,6 +48,11 @@ const PALETTES: Record<WorldKey, CometPalette> = {
     ionRgb: [238, 214, 156],
     dustRgb: [248, 236, 206],
   },
+  uranus: {
+    core: '#f0ffff',
+    ionRgb: [145, 218, 222],
+    dustRgb: [206, 239, 238],
+  },
 };
 
 function rand(min: number, max: number): number {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Component } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue';
 import { useRoute } from 'vue-router';
 import { WORLDS, type WorldKey } from '@/config/worlds';
 import SpaceCanvas from '@/components/SpaceCanvas.vue';
@@ -14,11 +14,15 @@ import MoonLabView from '@/views/MoonLabView.vue';
 import MarsNotesView from '@/views/MarsNotesView.vue';
 import SaturnTokensView from '@/views/SaturnTokensView.vue';
 import { useFlight } from '@/composables/useFlight';
+import { useOrbitalView } from '@/composables/useOrbitalView';
+import UranusAboutView from '@/views/UranusAboutView.vue';
 
 const route = useRoute();
+const { closeDetail } = useOrbitalView();
 const {
   currentWorld,
   isFlying,
+  isDetailView,
   isStarMapOpen,
   sceneReady,
   sceneError,
@@ -32,7 +36,13 @@ const VIEW_MAP: Record<WorldKey, Component> = {
   moon: MoonLabView,
   mars: MarsNotesView,
   saturn: SaturnTokensView,
+  uranus: UranusAboutView,
 };
+
+watch(() => route.meta.detail, (detail) => {
+  isDetailView.value = detail === true;
+  if (route.meta.title) document.title = route.meta.title;
+}, { immediate: true, flush: 'sync' });
 
 // 三幕转场关键状态：起飞时先保留旧页面内容让其 320ms 柔和淡出，待完全透明后再静默切换到目标页面组件
 const renderedWorld = ref<WorldKey>(route.meta.world ?? 'earth');
@@ -81,10 +91,21 @@ watch(isFlying, (flying) => {
   }
 });
 
-onBeforeUnmount(clearSwapTimer);
+function handleDetailEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !isDetailView.value || isStarMapOpen.value ||
+      document.querySelector('dialog.star-map[open]')) return;
+  closeDetail();
+}
+
+onMounted(() => window.addEventListener('keydown', handleDetailEscape));
+onBeforeUnmount(() => {
+  clearSwapTimer();
+  window.removeEventListener('keydown', handleDetailEscape);
+});
 
 const activeView = computed(() => VIEW_MAP[renderedWorld.value]);
 const activeWorldMeta = computed(() => WORLDS[currentWorld.value]);
+const showDetail = computed(() => isDetailView.value && !isFlying.value && renderedWorld.value === currentWorld.value);
 
 const plateLocationText = computed(() =>
   isFlying.value ? `En Route · ${activeWorldMeta.value.name}` : activeWorldMeta.value.name,
@@ -103,12 +124,12 @@ const plateCatalogText = computed(() => {
     class="page-shell"
     :data-flying="String(isFlying)"
     :data-earth-drag="earthDragState || undefined"
-    :class="{ 'is-map-open': isStarMapOpen }"
+    :class="{ 'is-map-open': isStarMapOpen, 'is-detail': showDetail }"
   >
     <TopBar class="shell-fg" />
 
     <main class="content-slot shell-fg">
-      <div class="identity">
+      <div class="identity" :inert="showDetail">
         <div class="world-plate" :class="{ 'is-flying': isFlying }">
           <span id="location-name">{{ plateLocationText }}</span>
           <span class="catalog">{{ plateCatalogText }}</span>
@@ -123,11 +144,16 @@ const plateCatalogText = computed(() => {
       <p v-else-if="!sceneReady" class="status-msg" role="status">Loading planetary scene…</p>
     </main>
 
-    <OrbitalRail class="shell-fg" />
+    <Transition name="orbit-detail" type="animation" appear>
+      <main v-if="showDetail" class="orbit-detail shell-fg">
+        <component :is="activeView" detail :slug="renderedSlug" />
+      </main>
+    </Transition>
+    <OrbitalRail class="shell-fg detail-hide" :inert="showDetail" />
     <SolarClockControl class="shell-fg" />
     <MarsBeacon class="shell-fg" />
 
-    <footer class="site-footer shell-fg">
+    <footer class="site-footer shell-fg detail-hide" :inert="showDetail">
       <span>
         Planetary textures by
         <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer">Solar System Scope</a>
@@ -150,6 +176,8 @@ const plateCatalogText = computed(() => {
   min-height: 100svh;
   padding: 24px var(--gutter) 22px;
 }
+
+:global(:root[data-planet="uranus"]) .page-shell { touch-action: pan-y; }
 
 .page-shell[data-earth-drag="ready"] {
   cursor: grab;
@@ -189,6 +217,74 @@ const plateCatalogText = computed(() => {
 
 .identity {
   text-shadow: 0 2px 18px #04070e;
+}
+
+.identity, .detail-hide {
+  transition: opacity 350ms ease, transform 480ms ease;
+}
+
+.is-detail .identity {
+  opacity: 0;
+  transform: translateX(-20px);
+}
+
+.is-detail .detail-hide {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.page-shell > .orbit-detail {
+  position: fixed;
+  z-index: 4;
+  inset: 70px 0 0 auto;
+  width: 58%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  padding: clamp(8px, 2.2svh, 28px) var(--gutter) 0 clamp(22px, 4vw, 66px);
+}
+
+.page-shell > .orbit-detail:hover {
+  scrollbar-color: color-mix(in srgb, var(--accent) 22%, transparent) transparent;
+}
+
+.page-shell > .orbit-detail::-webkit-scrollbar {
+  width: 3px;
+}
+
+.page-shell > .orbit-detail::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.page-shell > .orbit-detail::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: transparent;
+}
+
+.page-shell > .orbit-detail:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+/* Keep the scroll container alive until the last dossier block has landed or left. */
+.orbit-detail-enter-active {
+  animation: orbit-detail-enter 720ms both;
+}
+
+.orbit-detail-leave-active {
+  pointer-events: none;
+  animation: orbit-detail-leave 520ms both;
+}
+
+@keyframes orbit-detail-enter {
+  from { opacity: 0; }
+  24%, to { opacity: 1; }
+}
+
+@keyframes orbit-detail-leave {
+  from, 62% { opacity: 1; }
+  to { opacity: 0; }
 }
 
 .world-plate {
@@ -234,9 +330,14 @@ const plateCatalogText = computed(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .world-plate,
-  .view-body {
+  .view-body,
+  .identity,
+  .detail-hide,
+  .page-shell > .orbit-detail {
     transition: none;
   }
+
+  .orbit-detail-enter-active, .orbit-detail-leave-active { animation: none; }
 }
 
 .status-msg {
@@ -269,6 +370,13 @@ const plateCatalogText = computed(() => {
   .site-footer {
     flex-wrap: wrap;
     font-size: 11.5px;
+  }
+
+  .page-shell > .orbit-detail {
+    inset: 55px 0 0;
+    width: 100%;
+    padding: clamp(190px, 28svh, 270px) var(--gutter) 0;
+    background: linear-gradient(180deg, transparent 14%, #04070ecc 52%, #04070eeb);
   }
 }
 </style>
