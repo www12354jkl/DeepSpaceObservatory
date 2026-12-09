@@ -430,7 +430,7 @@ watch(isStarMapOpen, (open) => {
         if (!isStarMapOpen.value) {
           dialogPhase.value = 'closed';
         }
-      }, 230);
+      }, 370);
     }
   }
 });
@@ -1057,6 +1057,7 @@ onBeforeUnmount(() => {
         <span class="map-epoch">EPOCH J2000.0 · AU SCALE</span>
       </footer>
     </div>
+    <div class="tv-shutdown-beam" aria-hidden="true" />
   </dialog>
 </template>
 
@@ -1095,11 +1096,12 @@ onBeforeUnmount(() => {
 
 .star-map[data-phase="closing"]::backdrop {
   opacity: 0;
-  transition: opacity 210ms ease;
+  transition: opacity 320ms ease 40ms;
 }
 
 /* 透出背景星空的导航玻璃（折光与边框色温轻随当前星球 --accent） */
 .map-panel {
+  grid-area: 1 / 1;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1128,10 +1130,16 @@ onBeforeUnmount(() => {
     0 0 1px color-mix(in srgb, color-mix(in srgb, #ffffff 50%, var(--accent)) 24%, transparent);
   overflow: hidden;
   isolation: isolate;
+  transform-origin: 50% 50%;
 
   opacity: 0;
   transform: scale(0.93);
   clip-path: circle(0% at 50% 50%);
+}
+
+.star-map[data-phase="opening"] .map-panel {
+  animation: none;
+  transition: none;
 }
 
 .star-map[data-phase="open"] .map-panel {
@@ -1144,14 +1152,141 @@ onBeforeUnmount(() => {
     opacity 250ms ease;
 }
 
+/* 电视开关式关闭：整块星盘先从上下压合成水平亮线，再从左右收束成中央星点熄灭 */
 .star-map[data-phase="closing"] .map-panel {
+  clip-path: none;
+  transition: none;
+  will-change: transform, opacity, filter;
+  animation: map-tv-shutdown 350ms linear forwards;
+}
+
+@keyframes map-tv-shutdown {
+  0% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+    filter: brightness(1);
+    animation-timing-function: cubic-bezier(0.55, 0.04, 0.84, 0.28);
+  }
+  54% {
+    opacity: 1;
+    transform: scale3d(1.03, 0.008, 1);
+    filter: brightness(2.05);
+    animation-timing-function: cubic-bezier(0.42, 0, 0.78, 0.24);
+  }
+  72% {
+    opacity: 0.94;
+    transform: scale3d(0.46, 0.006, 1);
+    filter: brightness(2.35);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.85, 0.25);
+  }
+  92% {
+    opacity: 0.65;
+    transform: scale3d(0.014, 0.006, 1);
+    filter: brightness(2.6);
+  }
+  100% {
+    opacity: 0;
+    transform: scale3d(0, 0, 1);
+    filter: brightness(1);
+  }
+}
+
+/* 与面板同中心叠加的独立荧光扫描细线（::before）与正圆中央星点（::after），互不挤压 */
+.tv-shutdown-beam {
+  grid-area: 1 / 1;
+  position: relative;
+  z-index: 10;
+  width: min(1120px, 100%);
+  height: 2px;
+  pointer-events: none;
+}
+
+.tv-shutdown-beam::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
   opacity: 0;
-  transform: scale(0.94);
-  clip-path: circle(0% at 50% 50%);
-  transition:
-    clip-path 220ms cubic-bezier(0.4, 0, 0.85, 0.25),
-    transform 220ms cubic-bezier(0.4, 0, 0.85, 0.25),
-    opacity 180ms ease;
+  transform: scaleX(1);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 82%, #ffffff) 12%,
+    #ffffff 50%,
+    color-mix(in srgb, var(--accent) 82%, #ffffff) 88%,
+    transparent 100%
+  );
+  box-shadow:
+    0 0 10px rgba(255, 255, 255, 0.78),
+    0 0 22px color-mix(in srgb, var(--accent) 85%, transparent),
+    0 0 44px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.tv-shutdown-beam::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.2);
+  background: radial-gradient(
+    circle,
+    #ffffff 0%,
+    color-mix(in srgb, var(--accent) 85%, #ffffff) 32%,
+    color-mix(in srgb, var(--accent) 40%, transparent) 62%,
+    transparent 78%
+  );
+}
+
+.star-map[data-phase="closing"] .tv-shutdown-beam::before {
+  animation: tv-beam-line 350ms linear forwards;
+}
+
+.star-map[data-phase="closing"] .tv-shutdown-beam::after {
+  animation: tv-beam-spark 350ms linear forwards;
+}
+
+@keyframes tv-beam-line {
+  0%, 38% {
+    opacity: 0;
+    transform: scaleX(1.02);
+  }
+  52% {
+    opacity: 0.98;
+    transform: scaleX(1.03);
+    animation-timing-function: cubic-bezier(0.45, 0.02, 0.78, 0.24);
+  }
+  62% {
+    opacity: 1;
+    transform: scaleX(0.92);
+    animation-timing-function: cubic-bezier(0.32, 0, 0.75, 0.2);
+  }
+  88% {
+    opacity: 0.92;
+    transform: scaleX(0.012);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+}
+
+@keyframes tv-beam-spark {
+  0%, 74% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.25);
+  }
+  86% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0);
+  }
 }
 
 /* 细腻磨砂亚克力微粒 */
@@ -1209,18 +1344,10 @@ onBeforeUnmount(() => {
   transform: translateY(6px);
 }
 
-.star-map[data-phase="open"] .map-header {
+.star-map:is([data-phase="open"], [data-phase="closing"]) .map-header {
   opacity: 1;
   transform: translateY(0);
   transition: opacity 320ms ease 170ms, transform 360ms cubic-bezier(0.22, 1, 0.36, 1) 170ms;
-}
-
-.star-map[data-phase="closing"] .map-header,
-.star-map[data-phase="closing"] .map-footer,
-.star-map[data-phase="closing"] .atlas-sidebar,
-.star-map[data-phase="closing"] .astro-legend {
-  opacity: 0;
-  transition: opacity 120ms ease;
 }
 
 .map-eyebrow {
@@ -1320,18 +1447,12 @@ h2 {
   transform: scale(0.86);
 }
 
-.star-map[data-phase="open"] .astrolabe-svg {
+.star-map:is([data-phase="open"], [data-phase="closing"]) .astrolabe-svg {
   opacity: 1;
   transform: scale(1);
   transition:
     opacity 460ms ease 180ms,
     transform 520ms cubic-bezier(0.22, 1, 0.36, 1) 180ms;
-}
-
-.star-map[data-phase="closing"] .astrolabe-svg {
-  opacity: 0;
-  transform: scale(0.92);
-  transition: opacity 150ms ease, transform 180ms ease;
 }
 
 .astro-axis {
@@ -1376,7 +1497,7 @@ h2 {
   opacity: 0;
 }
 
-.star-map[data-phase="open"] .astro-deg {
+.star-map:is([data-phase="open"], [data-phase="closing"]) .astro-deg {
   opacity: 1;
   transition: opacity 360ms ease 290ms;
 }
@@ -1483,7 +1604,7 @@ h2 {
   transform: translate(-50%, -50%) scale(0.72);
 }
 
-.star-map[data-phase="open"] .orbit::before {
+.star-map:is([data-phase="open"], [data-phase="closing"]) .orbit::before {
   opacity: 1;
   transform: translate(-50%, -50%) scale(1);
   transition:
@@ -1491,12 +1612,6 @@ h2 {
     opacity 340ms ease calc(70ms + var(--ring-order, 1) * 32ms),
     border-color 200ms ease,
     box-shadow 200ms ease;
-}
-
-.star-map[data-phase="closing"] .orbit::before {
-  opacity: 0;
-  transform: translate(-50%, -50%) scale(0.86);
-  transition: opacity 150ms ease, transform 180ms ease;
 }
 
 .orbit.is-major::before {
@@ -1560,7 +1675,7 @@ h2 {
   will-change: transform;
 }
 
-.star-map[data-phase="open"] .orbit-body {
+.star-map:is([data-phase="open"], [data-phase="closing"]) .orbit-body {
   opacity: 1;
   scale: 1;
   transition:
@@ -1570,12 +1685,6 @@ h2 {
 
 .star-map[data-phase="open"] .orbit-sun {
   transition-delay: 35ms;
-}
-
-.star-map[data-phase="closing"] .orbit-body {
-  opacity: 0;
-  scale: 0.76;
-  transition: opacity 130ms ease, scale 170ms ease;
 }
 
 .orbit.is-major {
@@ -1855,7 +1964,7 @@ button.map-object.is-hovered .map-label {
   opacity: 0;
 }
 
-.star-map[data-phase="open"] .astro-legend {
+.star-map:is([data-phase="open"], [data-phase="closing"]) .astro-legend {
   opacity: 1;
   transition: opacity 320ms ease 260ms;
 }
@@ -1890,7 +1999,7 @@ button.map-object.is-hovered .map-label {
   transform: translateX(8px);
 }
 
-.star-map[data-phase="open"] .atlas-sidebar {
+.star-map:is([data-phase="open"], [data-phase="closing"]) .atlas-sidebar {
   opacity: 1;
   transform: translateX(0);
   transition: opacity 340ms ease 210ms, transform 380ms cubic-bezier(0.22, 1, 0.36, 1) 210ms;
@@ -2170,7 +2279,7 @@ button.map-object.is-hovered .map-label {
   transform: translateY(6px);
 }
 
-.star-map[data-phase="open"] .map-footer {
+.star-map:is([data-phase="open"], [data-phase="closing"]) .map-footer {
   opacity: 1;
   transform: translateY(0);
   transition: opacity 320ms ease 230ms, transform 360ms cubic-bezier(0.22, 1, 0.36, 1) 230ms;
@@ -2319,7 +2428,7 @@ button.map-object.is-hovered .map-label {
     transform: translateY(6px);
   }
 
-  .star-map[data-phase="open"] .atlas-sidebar {
+  .star-map:is([data-phase="open"], [data-phase="closing"]) .atlas-sidebar {
     transform: translateY(0);
   }
 
@@ -2424,8 +2533,13 @@ button.map-object.is-hovered .map-label {
     transform: none;
   }
 
-  .panel-border-sheen {
+  .panel-border-sheen,
+  .tv-shutdown-beam {
     display: none;
+  }
+
+  .star-map[data-phase="closing"] .map-panel {
+    animation: none;
   }
 
   .route-dash,
