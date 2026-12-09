@@ -119,6 +119,14 @@ let moonEl: HTMLElement | null = null;
 let marsSatStates: { el: HTMLElement; baseAngle: number }[] = [];
 let stageWidth = 0;
 let stageHeight = 0;
+let moonRx = 22;
+let moonRy = 14;
+let satRx = 41;
+let satRy = 26;
+
+function clampVal(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
 
 const isMapPaused = () => stageHovered || hoveredTarget.value !== null || focusPaused;
 
@@ -191,6 +199,15 @@ function measureStageSize() {
   if (!root) return;
   stageWidth = root.clientWidth;
   stageHeight = root.clientHeight;
+  // 按画布比例同步卫星轨半轴，确保地球+月球包络、火星+卫星包络及相邻行星在全 360° 与小屏下连边缘都不相交
+  moonRx = clampVal(stageWidth * 0.031, 13.5, 22.5);
+  moonRy = clampVal(stageHeight * 0.033, 11, 15.5);
+  satRx = clampVal(stageWidth * 0.05, 18.5, 37.5);
+  satRy = clampVal(stageHeight * 0.05, 13, 23.5);
+  root.style.setProperty('--moon-rx', `${moonRx.toFixed(2)}px`);
+  root.style.setProperty('--moon-ry', `${moonRy.toFixed(2)}px`);
+  root.style.setProperty('--sat-rx', `${satRx.toFixed(2)}px`);
+  root.style.setProperty('--sat-ry', `${satRy.toFixed(2)}px`);
 }
 
 function cacheOrbitElements() {
@@ -212,7 +229,6 @@ function cacheOrbitElements() {
 
 function drawMap() {
   if (stageWidth <= 0 || stageHeight <= 0) measureStageSize();
-  const compact = stageWidth > 0 && stageWidth < 500;
   for (const { body, radius, phase, turnRate } of orbitStates) {
     const angle = phase + mapElapsed * turnRate;
     const x = (radius / 100) * stageWidth * Math.cos(angle);
@@ -221,8 +237,6 @@ function drawMap() {
   }
   if (moonEl) {
     const moonAngle = -0.5 + (mapElapsed * Math.PI) / 4.5;
-    const moonRx = compact ? 22 : 28;
-    const moonRy = compact ? 14 : 18;
     const mx = moonRx * Math.cos(moonAngle);
     const my = moonRy * Math.sin(moonAngle);
     moonEl.style.transform = `translate3d(${mx.toFixed(3)}px, ${my.toFixed(3)}px, 0)`;
@@ -230,8 +244,6 @@ function drawMap() {
   const tilt = (-10 * Math.PI) / 180;
   const cosT = Math.cos(tilt);
   const sinT = Math.sin(tilt);
-  const satRx = compact ? 40 : 58;
-  const satRy = compact ? 26 : 38;
   for (const sat of marsSatStates) {
     const angle = sat.baseAngle + mapElapsed * 0.14;
     const rx = satRx * Math.cos(angle);
@@ -605,7 +617,7 @@ onBeforeUnmount(() => {
             </svg>
 
             <!-- 太阳 Sol -->
-            <div class="orbit-body orbit-sun" style="--disc: clamp(22px, 2.8vw, 30px); --ring-order: 0">
+            <div class="orbit-body orbit-sun" style="--disc: clamp(18px, 2.5vw, 26px); --ring-order: 0">
               <span class="map-object">
                 <span class="map-disc" aria-hidden="true" />
                 <span class="map-label">Sol</span>
@@ -615,8 +627,8 @@ onBeforeUnmount(() => {
             <!-- 水星 -->
             <div
               class="orbit is-minor is-mercury"
-              style="--orbit: 9; --ring-order: 1; --body-color: #b7a798; --disc: 5.5px"
-              data-phase="232"
+              style="--orbit: 8.2; --ring-order: 1; --body-color: #b7a798; --disc: 5.5px"
+              data-phase="192"
               data-period="22"
             >
               <div class="orbit-body">
@@ -627,7 +639,7 @@ onBeforeUnmount(() => {
             <!-- 金星 -->
             <div
               class="orbit is-minor is-venus"
-              style="--orbit: 14; --ring-order: 2; --body-color: #dcb77f; --disc: 7px"
+              style="--orbit: 11.4; --ring-order: 2; --body-color: #dcb77f; --disc: 7px"
               data-phase="38"
               data-period="32"
             >
@@ -640,7 +652,7 @@ onBeforeUnmount(() => {
             <div
               class="orbit is-major is-earth"
               :class="{ 'is-highlighted': hoveredTarget?.orbitKey === 'earth' }"
-              style="--orbit: 21; --ring-order: 3; --body-color: #67cbff; --disc: 15px"
+              style="--orbit: 17; --ring-order: 3; --body-color: #67cbff; --disc: 15px"
               data-phase="204"
               data-period="46"
             >
@@ -691,7 +703,7 @@ onBeforeUnmount(() => {
             <div
               class="orbit is-major is-mars"
               :class="{ 'is-highlighted': hoveredTarget?.orbitKey === 'mars' }"
-              style="--orbit: 29; --ring-order: 4; --body-color: #ff9176; --disc: 13.5px"
+              style="--orbit: 28.6; --ring-order: 4; --body-color: #ff9176; --disc: 13.5px"
               data-phase="344"
               data-period="62"
             >
@@ -749,7 +761,7 @@ onBeforeUnmount(() => {
             <!-- 木星 -->
             <div
               class="orbit is-minor is-jupiter"
-              style="--orbit: 34; --ring-order: 5; --body-color: #d8a67d; --disc: 13px"
+              style="--orbit: 37; --ring-order: 5; --body-color: #d8a67d; --disc: 12px"
               data-phase="248"
               data-period="82"
             >
@@ -762,7 +774,7 @@ onBeforeUnmount(() => {
             <div
               class="orbit is-major is-planned is-saturn"
               :class="{ 'is-highlighted': hoveredTarget?.orbitKey === 'saturn' }"
-              style="--orbit: 38.5; --ring-order: 6; --body-color: #e8d29a; --disc: 14.5px"
+              style="--orbit: 40.4; --ring-order: 6; --body-color: #e8d29a; --disc: 14px"
               data-phase="112"
               data-period="106"
             >
@@ -789,7 +801,7 @@ onBeforeUnmount(() => {
             <!-- 天王星 -->
             <div
               class="orbit is-minor is-uranus"
-              style="--orbit: 41.5; --ring-order: 7; --body-color: #9cd8db; --disc: 8.5px"
+              style="--orbit: 42.8; --ring-order: 7; --body-color: #9cd8db; --disc: 8px"
               data-phase="26"
               data-period="132"
             >
@@ -801,7 +813,7 @@ onBeforeUnmount(() => {
             <!-- 海王星 -->
             <div
               class="orbit is-minor is-neptune"
-              style="--orbit: 44; --ring-order: 8; --body-color: #6e8ee2; --disc: 8.5px"
+              style="--orbit: 44.7; --ring-order: 8; --body-color: #6e8ee2; --disc: 8px"
               data-phase="286"
               data-period="164"
             >
@@ -1461,8 +1473,8 @@ h2 {
 }
 
 .moon-track {
-  width: 56px;
-  height: 36px;
+  width: calc(var(--moon-rx, 22px) * 2);
+  height: calc(var(--moon-ry, 14px) * 2);
   border: 1px solid #a8d9ff55;
   transition: border-color 200ms ease, box-shadow 200ms ease;
 }
@@ -1473,8 +1485,8 @@ h2 {
 }
 
 .mars-sat-track {
-  width: 116px;
-  height: 76px;
+  width: calc(var(--sat-rx, 41px) * 2);
+  height: calc(var(--sat-ry, 26px) * 2);
   border: 1px dashed #ffc0a766;
   transform: translate(-50%, -50%) rotate(-10deg);
   transition: border-color 200ms ease, box-shadow 200ms ease;
@@ -1654,8 +1666,8 @@ button.map-object {
 .map-object[aria-current]::before {
   content: "";
   position: absolute;
-  width: calc(var(--disc, 12px) + 14px);
-  height: calc(var(--disc, 12px) + 14px);
+  width: calc(var(--disc, 12px) + 9px);
+  height: calc(var(--disc, 12px) + 9px);
   border-radius: 50%;
   border: 1px dashed rgba(226, 242, 255, 0.72);
   pointer-events: none;
@@ -2243,14 +2255,40 @@ button.map-object.is-hovered .map-label {
 }
 
 @media (max-width: 520px) {
-  .moon-track {
-    width: 44px;
-    height: 28px;
+  .is-earth {
+    --disc: 11px !important;
   }
 
-  .mars-sat-track {
-    width: 80px;
-    height: 52px;
+  .is-mars {
+    --disc: 10.5px !important;
+  }
+
+  .is-jupiter {
+    --disc: 9px !important;
+  }
+
+  .is-saturn {
+    --disc: 11px !important;
+  }
+
+  .is-saturn .map-disc::before {
+    width: 24px;
+    height: 8.5px;
+  }
+
+  .is-saturn .map-disc::after {
+    width: 18px;
+    height: 6.5px;
+  }
+
+  .orbit-moon,
+  .orbit-note {
+    --disc: 4.5px !important;
+  }
+
+  .map-object[aria-current]::before {
+    width: calc(var(--disc, 11px) + 5px);
+    height: calc(var(--disc, 11px) + 5px);
   }
 
   .is-minor .map-label,
