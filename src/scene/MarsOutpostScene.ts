@@ -594,7 +594,7 @@ export class MarsOutpostScene {
     this.reading = reading;
   }
 
-  private ensureEnvironment(renderer: THREE.WebGLRenderer): void {
+  prepareEnvironment(renderer: THREE.WebGLRenderer): void {
     if (this.envRenderTarget) return;
     const skyCanvas = document.createElement('canvas');
     skyCanvas.width = 256;
@@ -632,13 +632,33 @@ export class MarsOutpostScene {
     skyTex.mapping = THREE.EquirectangularReflectionMapping;
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    pmrem.compileEquirectangularShader();
-    this.envRenderTarget = pmrem.fromEquirectangular(skyTex);
-    this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.58;
+    try {
+      this.envRenderTarget = pmrem.fromEquirectangular(skyTex);
+      this.scene.environment = this.envRenderTarget.texture;
+      this.scene.environmentIntensity = 0.58;
+    } finally {
+      skyTex.dispose();
+      pmrem.dispose();
+    }
+  }
 
-    skyTex.dispose();
-    pmrem.dispose();
+  compileMaterials(renderer: THREE.WebGLRenderer): Promise<THREE.Object3D> {
+    return renderer.compileAsync(this.scene, this.camera);
+  }
+
+  warmUp(renderer: THREE.WebGLRenderer, reducedMotion: boolean): void {
+    const scissor = renderer.getScissor(new THREE.Vector4());
+    const scissorTest = renderer.getScissorTest();
+    // Use the same framebuffer as landing to warm the same shader variants without painting into it.
+    renderer.setScissor(0, 0, 0, 0);
+    renderer.setScissorTest(true);
+    try {
+      this.render(renderer, 0, 0, reducedMotion);
+    } finally {
+      renderer.setScissor(scissor);
+      renderer.setScissorTest(scissorTest);
+      this.width = 0;
+    }
   }
 
   private trackTexture<T extends THREE.Texture>(texture: T): T {
@@ -1265,8 +1285,6 @@ export class MarsOutpostScene {
     const width = renderer.domElement.clientWidth;
     const height = renderer.domElement.clientHeight;
     if (!width || !height) return;
-
-    this.ensureEnvironment(renderer);
 
     // Smooth camera parallax (subtle ±0.44 X, ±0.16 Y while landed; zero under reducedMotion)
     const landedWeight = descent > 0.01 ? descent : 0;
