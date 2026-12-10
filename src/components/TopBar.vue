@@ -36,7 +36,41 @@ const hudAriaLabel = computed(() => {
         title="Open Star Map (M)"
         @click="toggleStarMap(true)"
       >
-        <span aria-hidden="true">✦</span>
+        <svg class="brand-emblem" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <radialGradient id="brand-orb-grad" cx="32%" cy="28%" r="76%">
+              <stop offset="0%" stop-color="var(--emblem-hi)" />
+              <stop offset="52%" stop-color="var(--emblem-mid)" />
+              <stop offset="100%" stop-color="var(--emblem-deep)" />
+            </radialGradient>
+            <linearGradient id="brand-ring-front" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="var(--emblem-hi)" />
+              <stop offset="56%" stop-color="var(--emblem-mid)" />
+              <stop offset="100%" stop-color="var(--emblem-deep)" />
+            </linearGradient>
+          </defs>
+          <g transform="rotate(7.77 16 16)">
+            <path
+              class="emblem-ring-back"
+              d="M 16 3.2 A 4.1 12.8 0 0 0 16 28.8"
+              fill="none"
+              stroke="var(--emblem-mid)"
+              stroke-opacity="0.46"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+            <circle class="emblem-orb" cx="16" cy="16" r="5.9" fill="url(#brand-orb-grad)" />
+            <path
+              class="emblem-ring-front"
+              d="M 16 3.2 A 4.1 12.8 0 0 1 16 28.8"
+              fill="none"
+              stroke="url(#brand-ring-front)"
+              stroke-width="1.75"
+              stroke-linecap="round"
+            />
+            <circle class="emblem-moon" cx="18.74" cy="6.49" r="1.35" fill="var(--emblem-hi)" />
+          </g>
+        </svg>
       </button>
       <span class="brand-name">Deep Space Observatory</span>
     </div>
@@ -99,6 +133,12 @@ const hudAriaLabel = computed(() => {
 }
 
 .brand-star {
+  --emblem-hi: color-mix(in srgb, color-mix(in srgb, #f0fcff, #fff2dc var(--mars-tint, 0%)), #f2ffff var(--uranus-tint, 0%));
+  --emblem-mid: color-mix(in srgb, color-mix(in srgb, #7acbff, #ffac77 var(--mars-tint, 0%)), #9cd8db var(--uranus-tint, 0%));
+  --emblem-deep: color-mix(in srgb, color-mix(in srgb, #3d62cc, #c84b62 var(--mars-tint, 0%)), #34687d var(--uranus-tint, 0%));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 40px;
   min-height: 40px;
   margin-left: -8px;
@@ -106,22 +146,32 @@ const hudAriaLabel = computed(() => {
   flex-shrink: 0;
 }
 
-.brand-star span {
-  font-size: 22px;
-  color: transparent;
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, color-mix(in srgb, #eafaff, #fff1d8 var(--mars-tint, 0%)), #f0ffff var(--uranus-tint, 0%)) 8%,
-    color-mix(in srgb, color-mix(in srgb, #7acbff, #ffac77 var(--mars-tint, 0%)), #9cd8db var(--uranus-tint, 0%)) 52%,
-    color-mix(in srgb, color-mix(in srgb, #587bed, #ed657f var(--mars-tint, 0%)), #4d8298 var(--uranus-tint, 0%)) 92%
-  );
-  background-clip: text;
+.brand-emblem {
+  width: 24px;
+  height: 24px;
+  overflow: visible;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--emblem-mid) 36%, transparent));
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), filter 220ms ease;
+}
+
+.brand-star:is(:hover, :focus-visible) .brand-emblem {
+  transform: scale(1.08) rotate(-4deg);
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--emblem-mid) 68%, transparent));
 }
 
 @media (forced-colors: active) {
-  .brand-star span {
-    color: CanvasText;
-    background: none;
+  .brand-emblem {
+    filter: none;
+  }
+
+  .emblem-orb,
+  .emblem-moon {
+    fill: CanvasText;
+  }
+
+  .emblem-ring-back,
+  .emblem-ring-front {
+    stroke: CanvasText;
   }
 }
 
@@ -239,8 +289,9 @@ kbd {
     margin-left: -6px;
   }
 
-  .brand-star span {
-    font-size: 19px;
+  .brand-emblem {
+    width: 21px;
+    height: 21px;
   }
 
   .brand-name {
@@ -305,6 +356,7 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .brand-emblem,
   .hud-trigger,
   .map-trigger,
   .hud-dot {
