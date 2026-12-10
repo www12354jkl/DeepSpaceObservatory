@@ -6,18 +6,21 @@ import SpaceCanvas from '@/components/SpaceCanvas.vue';
 import TopBar from '@/components/TopBar.vue';
 import ObservatoryHud from '@/components/ObservatoryHud.vue';
 import OrbitalRail from '@/components/OrbitalRail.vue';
-import MarsBeacon from '@/components/MarsBeacon.vue';
 import SolarClockControl from '@/components/SolarClockControl.vue';
 import StarMapDialog from '@/components/StarMapDialog.vue';
 import ArrivalBanner from '@/components/ArrivalBanner.vue';
 import EarthHomeView from '@/views/EarthHomeView.vue';
 import MoonLabView from '@/views/MoonLabView.vue';
 import MarsNotesView from '@/views/MarsNotesView.vue';
+import MarsSurfaceView from '@/views/MarsSurfaceView.vue';
 import SaturnTokensView from '@/views/SaturnTokensView.vue';
 import { useFlight } from '@/composables/useFlight';
 import { useHud } from '@/composables/useHud';
 import { useOrbitalView } from '@/composables/useOrbitalView';
 import UranusAboutView from '@/views/UranusAboutView.vue';
+import type { MarsTargetId } from '@/data/marsProjects';
+import type { MarsTargetPoint } from '@/scene/MarsOutpostScene';
+import type { MarsSurfacePhase } from '@/scene/SolarEngine';
 
 const route = useRoute();
 const { closeDetail } = useOrbitalView();
@@ -127,6 +130,20 @@ onBeforeUnmount(() => {
 const activeView = computed(() => VIEW_MAP[renderedWorld.value]);
 const activeWorldMeta = computed(() => WORLDS[currentWorld.value]);
 const showDetail = computed(() => isDetailView.value && !isFlying.value && renderedWorld.value === currentWorld.value);
+const marsTargets = ref<MarsTargetPoint[]>([]);
+const marsHoveredStation = ref<MarsTargetId | null>(null);
+const marsPhase = ref<MarsSurfacePhase>('orbit');
+const requestMarsSurface = computed(() =>
+  Boolean(route.meta.marsSurface) && currentWorld.value === 'mars' &&
+  renderedWorld.value === 'mars' && sceneReady.value && !isFlying.value,
+);
+const showMarsSurface = computed(() => requestMarsSurface.value && marsPhase.value === 'surface');
+const isMarsReading = computed(() => route.meta.marsSurface === 'readme' && showMarsSurface.value);
+const showOrbitUi = computed(() => !requestMarsSurface.value && marsPhase.value === 'orbit');
+
+watch(showMarsSurface, (visible) => {
+  if (!visible) marsHoveredStation.value = null;
+});
 
 const plateLocationText = computed(() =>
   isFlying.value ? `En Route · ${activeWorldMeta.value.name}` : activeWorldMeta.value.name,
@@ -140,10 +157,17 @@ const plateCatalogText = computed(() => {
 </script>
 
 <template>
-  <SpaceCanvas />
+  <SpaceCanvas
+    :mars-surface="requestMarsSurface"
+    :mars-hovered-station="marsHoveredStation"
+    :mars-reading="isMarsReading"
+    @mars-targets="marsTargets = $event"
+    @mars-phase="marsPhase = $event"
+  />
   <div
     class="page-shell"
     :data-flying="String(isFlying)"
+    :data-mars-phase="marsPhase"
     :data-earth-drag="earthDragState || undefined"
     :class="{
       'is-map-open': isStarMapOpen,
@@ -151,10 +175,10 @@ const plateCatalogText = computed(() => {
       'is-hud-clean': isHudClean,
     }"
   >
-    <ObservatoryHud class="shell-fg" />
+    <ObservatoryHud v-show="showOrbitUi" class="shell-fg" />
     <TopBar class="shell-fg" />
 
-    <main class="content-slot shell-fg" :inert="isHudClean">
+    <main v-show="showOrbitUi" class="content-slot shell-fg" :inert="isHudClean">
       <div class="identity" :inert="showDetail">
         <div class="world-plate" :class="{ 'is-flying': isFlying }">
           <span id="location-name">{{ plateLocationText }}</span>
@@ -170,16 +194,23 @@ const plateCatalogText = computed(() => {
       <p v-else-if="!sceneReady" class="status-msg" role="status">Loading planetary scene…</p>
     </main>
 
+    <MarsSurfaceView
+      v-if="showMarsSurface"
+      class="shell-fg"
+      :targets="marsTargets"
+      :inert="isHudClean"
+      @station-hover="marsHoveredStation = $event"
+    />
+
     <Transition name="orbit-detail" type="animation" appear>
       <main v-if="showDetail" class="orbit-detail shell-fg" :inert="isHudClean">
         <component :is="activeView" detail :slug="renderedSlug" />
       </main>
     </Transition>
-    <OrbitalRail class="shell-fg detail-hide" :inert="showDetail || isHudClean" />
-    <SolarClockControl class="shell-fg" :inert="isHudClean" />
-    <MarsBeacon class="shell-fg" :inert="isHudClean" />
+    <OrbitalRail v-show="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || isHudClean" />
+    <SolarClockControl :show-orbit-ui="showOrbitUi" class="shell-fg" :inert="isHudClean" />
 
-    <footer class="site-footer shell-fg detail-hide" :inert="showDetail || isHudClean">
+    <footer v-show="showOrbitUi" class="site-footer shell-fg detail-hide" :inert="showDetail || isHudClean">
       <span>
         Planetary textures by
         <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer">Solar System Scope</a>
@@ -188,7 +219,7 @@ const plateCatalogText = computed(() => {
       </span>
     </footer>
 
-    <ArrivalBanner class="shell-fg" />
+    <ArrivalBanner v-show="showOrbitUi" class="shell-fg" />
     <StarMapDialog />
   </div>
 </template>
@@ -227,7 +258,7 @@ const plateCatalogText = computed(() => {
 .page-shell.is-hud-clean:not(.is-map-open) > .orbit-detail,
 .page-shell.is-hud-clean:not(.is-map-open) > .rail-wrap,
 .page-shell.is-hud-clean:not(.is-map-open) > .solar-ctrl,
-.page-shell.is-hud-clean:not(.is-map-open) > .mars-beacon,
+.page-shell.is-hud-clean:not(.is-map-open) > .mars-surface,
 .page-shell.is-hud-clean:not(.is-map-open) > footer.site-footer {
   opacity: 0 !important;
   pointer-events: none !important;

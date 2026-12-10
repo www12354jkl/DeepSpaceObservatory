@@ -323,8 +323,8 @@ function updateLockCalloutText(key: TrackedPlanetKey) {
     action = 'DRAG TO ROTATE';
   } else if (key === 'mars') {
     title = 'LOCK · MARS';
-    metric = '1.52 AU · OBSIDIAN OUTPOST';
-    action = 'ORBITAL VIEW';
+    metric = '1.52 AU · SURFACE OUTPOST';
+    action = 'CLICK TO LAND';
   } else {
     title = 'LOCK · URANUS';
     metric = '19.22 AU · TILT 97.77°';

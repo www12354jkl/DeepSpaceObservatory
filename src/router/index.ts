@@ -5,6 +5,7 @@ import MoonLabView from '@/views/MoonLabView.vue';
 import MarsNotesView from '@/views/MarsNotesView.vue';
 import SaturnTokensView from '@/views/SaturnTokensView.vue';
 import UranusAboutView from '@/views/UranusAboutView.vue';
+import { MARS_ORBIT_PATH, MARS_README_PATH, MARS_SURFACE_PATH } from '@/data/marsProjects';
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -12,6 +13,7 @@ declare module 'vue-router' {
     title: string;
     detail?: boolean;
     detailPath?: string;
+    marsSurface?: 'landing' | 'readme';
   }
 }
 
@@ -29,10 +31,26 @@ const routes: RouteRecordRaw[] = [
     meta: { world: 'moon', title: 'Luna · Lab — Deep Space Observatory' },
   },
   {
-    path: '/mars',
+    path: MARS_ORBIT_PATH,
     name: 'mars',
     component: MarsNotesView,
-    meta: { world: 'mars', title: 'Mars · Notes — Deep Space Observatory' },
+    meta: { world: 'mars', title: 'Mars Orbit — Deep Space Observatory' },
+  },
+  {
+    path: MARS_SURFACE_PATH,
+    name: 'mars-surface',
+    component: MarsNotesView,
+    meta: { world: 'mars', marsSurface: 'landing', title: 'Mars Outpost — Deep Space Observatory' },
+  },
+  {
+    path: MARS_README_PATH,
+    name: 'mars-readme',
+    component: MarsNotesView,
+    meta: { world: 'mars', marsSurface: 'readme', title: 'Mars · Project README — Deep Space Observatory' },
+  },
+  {
+    path: '/mars/orbit',
+    redirect: MARS_ORBIT_PATH,
   },
   {
     path: '/mars/:slug',

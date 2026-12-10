@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { useFlight } from '@/composables/useFlight';
 import { useSolarClock } from '@/composables/useSolarClock';
 
+const props = defineProps<{ showOrbitUi: boolean }>();
 const { currentWorld, isFlying, sceneReady } = useFlight();
 const {
   clockMode,
@@ -19,7 +20,7 @@ const {
   resetToRealtime,
 } = useSolarClock();
 
-const visible = computed(() => sceneReady.value && currentWorld.value === 'earth');
+const visible = computed(() => props.showOrbitUi && sceneReady.value && currentWorld.value === 'earth');
 
 function handleSliderInput(event: Event) {
   const input = event.target as HTMLInputElement;

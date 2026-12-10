@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { FEATURED_NOTES } from '@/data/featuredNotes';
+import { MARS_PROJECTS, marsProjectPath } from '@/data/marsProjects';
 import { WORLDS, type WorldKey } from '@/config/worlds';
 import { useFlight } from '@/composables/useFlight';
 
@@ -16,7 +16,6 @@ interface HoveredTarget {
   metric: string;
   summary: string;
   color: string;
-  isChineseSummary?: boolean;
 }
 
 interface RouteArc {
@@ -144,18 +143,17 @@ function clampVal(v: number, min: number, max: number): number {
 
 const isMapPaused = () => stageHovered || hoveredTarget.value !== null || focusPaused;
 
-const currentNavId = computed(() => {
-  const activeSlug = typeof route.params.slug === 'string' ? route.params.slug : undefined;
-  if (currentWorld.value === 'mars' && activeSlug) return `note:${activeSlug}`;
-  return currentWorld.value;
-});
+const currentProject = computed(() => route.meta.marsSurface === 'readme'
+  ? MARS_PROJECTS.find(project => route.hash === `#${project.id}`)
+  : undefined);
+const currentNavId = computed(() => currentProject.value?.id ?? currentWorld.value);
 
 const currentLocationColor = computed(() => {
-  if (currentNavId.value.startsWith('note:')) return '#ffd6b5';
+  if (currentProject.value) return '#ffd6b5';
   return WORLD_COLORS[currentWorld.value];
 });
 const currentLocationLabel = computed(() =>
-  currentNavId.value.startsWith('note:') ? 'Mars Satellite' : WORLDS[currentWorld.value].name,
+  currentProject.value?.name ?? WORLDS[currentWorld.value].name,
 );
 
 const earthHoverPayload: HoveredTarget = {
@@ -184,7 +182,7 @@ const marsHoverPayload: HoveredTarget = {
   isSatellite: false,
   label: 'Mars',
   metric: `${WORLDS.mars.au.toFixed(2)} AU`,
-  summary: `Obsidian Notes · ${FEATURED_NOTES.length} featured satellites`,
+  summary: 'Mars orbit · Land for the project archive',
   color: WORLD_COLORS.mars,
 };
 
@@ -208,18 +206,21 @@ const uranusHoverPayload: HoveredTarget = {
   color: WORLD_COLORS.uranus,
 };
 
-function makeNoteHoverPayload(note: (typeof FEATURED_NOTES)[number]): HoveredTarget {
-  return {
-    navId: `note:${note.slug}`,
+const projectSatellites = MARS_PROJECTS.map((project, index) => ({
+  ...project,
+  path: marsProjectPath(project.id),
+  angle: [-2.22, -0.52, 2.58][index],
+  position: ['top-left', 'top-right', 'bottom-left'][index],
+  target: {
+    navId: project.id,
     orbitKey: 'mars',
     isSatellite: true,
-    label: 'Mars Satellite',
-    metric: 'Note',
-    summary: note.title,
+    label: project.name,
+    metric: 'Project',
+    summary: project.station,
     color: '#ffd6b5',
-    isChineseSummary: true,
-  };
-}
+  } satisfies HoveredTarget,
+}));
 
 function measureStageSize() {
   const root = solarSystemRef.value;
@@ -486,18 +487,15 @@ function handleBackdropClick(event: MouseEvent) {
 
 function go(path: string, target: HoveredTarget) {
   if (!isStarMapOpen.value) return;
-  if (path !== route.path) {
+  if (router.resolve(path).fullPath !== route.fullPath) {
     setHover(target);
     launchPath.value = path;
   }
   toggleStarMap(false);
 }
 
-function isCurrentLocation(world: string, noteSlug?: string): boolean {
-  if (isFlying.value) return false;
-  const activeSlug = typeof route.params.slug === 'string' ? route.params.slug : undefined;
-  if (noteSlug) return currentWorld.value === 'mars' && activeSlug === noteSlug;
-  return currentWorld.value === world && !activeSlug;
+function isCurrentLocation(navId: string): boolean {
+  return !isFlying.value && currentNavId.value === navId;
 }
 
 function handleResize() {
@@ -770,7 +768,7 @@ onBeforeUnmount(() => {
                   :class="{ 'is-hovered': hoveredTarget?.navId === 'mars' }"
                   type="button"
                   data-nav-id="mars"
-                  aria-label="Mars · Obsidian Notes"
+                  aria-label="Mars · Orbit"
                   :aria-current="isCurrentLocation('mars') ? 'location' : undefined"
                   @click="go(WORLDS.mars.route, marsHoverPayload)"
                   @mouseenter="setHover(marsHoverPayload)"
@@ -779,32 +777,32 @@ onBeforeUnmount(() => {
                   @blur="clearHover('mars')"
                 >
                   <span class="map-disc" aria-hidden="true" />
-                  <span class="map-label">Mars<span class="map-role">Notes</span></span>
+                  <span class="map-label">Mars<span class="map-role">Orbit</span></span>
                 </button>
 
                 <div
-                  v-for="note in FEATURED_NOTES"
-                  :key="note.slug"
+                  v-for="project in projectSatellites"
+                  :key="project.id"
                   class="orbit-body orbit-note"
-                  :data-pos="note.satPos"
-                  :data-sat-angle="note.satAngle"
+                  :data-pos="project.position"
+                  :data-sat-angle="project.angle"
                   style="--body-color: #ffd6b5; --disc: 5.5px"
                 >
                   <button
                     class="map-object"
-                    :class="{ 'is-hovered': hoveredTarget?.navId === `note:${note.slug}` }"
+                    :class="{ 'is-hovered': hoveredTarget?.navId === project.id }"
                     type="button"
-                    :data-nav-id="`note:${note.slug}`"
-                    :aria-label="`Featured Note Satellite: ${note.title}`"
-                    :aria-current="isCurrentLocation('mars', note.slug) ? 'location' : undefined"
-                    @click="go(`/mars/${note.slug}`, makeNoteHoverPayload(note))"
-                    @mouseenter="setHover(makeNoteHoverPayload(note))"
-                    @mouseleave="clearHover(`note:${note.slug}`)"
-                    @focus="setHover(makeNoteHoverPayload(note))"
-                    @blur="clearHover(`note:${note.slug}`)"
+                    :data-nav-id="project.id"
+                    :aria-label="`Project satellite: ${project.name}`"
+                    :aria-current="isCurrentLocation(project.id) ? 'location' : undefined"
+                    @click="go(project.path, project.target)"
+                    @mouseenter="setHover(project.target)"
+                    @mouseleave="clearHover(project.id)"
+                    @focus="setHover(project.target)"
+                    @blur="clearHover(project.id)"
                   >
                     <span class="map-disc" aria-hidden="true" />
-                    <span class="map-label is-cn">{{ note.shortLabel }}</span>
+                    <span class="map-label">{{ project.name }}</span>
                   </button>
                 </div>
               </div>
@@ -895,7 +893,7 @@ onBeforeUnmount(() => {
           <div class="astro-legend" aria-hidden="true">
             <span><i class="glyph is-sol">☉</i>Sol · Center</span>
             <span><i class="glyph is-earth">♁</i>Earth · Home</span>
-            <span><i class="glyph is-mars">♂</i>Mars · Notes</span>
+            <span><i class="glyph is-mars">♂</i>Mars · Outpost</span>
             <span><i class="glyph is-arc">┄</i>Transfer arc</span>
           </div>
         </section>
@@ -965,7 +963,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <!-- Mars + 3 颗中文笔记卫星 -->
+          <!-- Mars and project satellites -->
           <div
             class="dir-group is-mars-group"
             :class="{
@@ -992,30 +990,30 @@ onBeforeUnmount(() => {
                   <span class="dir-name">Mars</span>
                   <span class="dir-au">{{ marsHoverPayload.metric }}</span>
                 </span>
-                <span class="dir-sub">Obsidian Notes</span>
+                <span class="dir-sub">Orbit · Surface outpost</span>
               </span>
               <span v-if="isCurrentLocation('mars')" class="dir-badge">Here</span>
               <span v-else class="dir-arrow" aria-hidden="true">→</span>
             </button>
 
-            <div class="dir-notes" role="list" aria-label="Featured Mars Note Satellites">
+            <div class="dir-notes" role="group" aria-label="Featured Mars projects">
               <button
-                v-for="note in FEATURED_NOTES"
-                :key="note.slug"
+                v-for="project in projectSatellites"
+                :key="project.id"
                 type="button"
                 class="dir-note-item"
                 :class="{
-                  'is-current': isCurrentLocation('mars', note.slug),
-                  'is-active': hoveredTarget?.navId === `note:${note.slug}`,
+                  'is-current': isCurrentLocation(project.id),
+                  'is-active': hoveredTarget?.navId === project.id,
                 }"
-                @click="go(`/mars/${note.slug}`, makeNoteHoverPayload(note))"
-                @mouseenter="setHover(makeNoteHoverPayload(note))"
-                @mouseleave="clearHover(`note:${note.slug}`)"
-                @focus="setHover(makeNoteHoverPayload(note))"
-                @blur="clearHover(`note:${note.slug}`)"
+                @click="go(project.path, project.target)"
+                @mouseenter="setHover(project.target)"
+                @mouseleave="clearHover(project.id)"
+                @focus="setHover(project.target)"
+                @blur="clearHover(project.id)"
               >
                 <i class="note-pip" aria-hidden="true" />
-                <span class="note-title">{{ note.title }}</span>
+                <span class="note-title">{{ project.name }}</span>
               </button>
             </div>
           </div>
@@ -1089,7 +1087,7 @@ onBeforeUnmount(() => {
             {{ hoveredTarget.metric }}<template v-if="!hoveredTarget.isSatellite"> from Sol</template>
           </span>
           <span class="brief-sep" aria-hidden="true">—</span>
-          <span class="brief-summary" :class="{ 'is-cn': hoveredTarget.isChineseSummary }">
+          <span class="brief-summary">
             {{ hoveredTarget.summary }}
           </span>
           <span v-if="hoveredTarget.navId === currentNavId" class="brief-tag">Current</span>
@@ -1099,7 +1097,7 @@ onBeforeUnmount(() => {
         <div v-else class="map-idle-status">
           <i class="idle-dots" aria-hidden="true"><b /><b /><b /></i>
           <span class="idle-desktop">Hover any orbit or directory node to preview trajectory · Press M or Esc to close</span>
-          <span class="idle-mobile">Tap any world or note satellite to launch</span>
+          <span class="idle-mobile">Tap any world or project satellite to launch</span>
         </div>
 
         <span class="map-epoch">EPOCH J2000.0 · AU SCALE</span>
@@ -1968,10 +1966,6 @@ button.map-object:focus-visible .map-disc {
   transition: color 180ms ease;
 }
 
-.map-label.is-cn {
-  font: 400 11px/1.25 var(--font-article);
-}
-
 .map-role {
   display: block;
   font: italic 10.5px/1.2 var(--font-ui);
@@ -1994,6 +1988,8 @@ button.map-object:focus-visible .map-disc {
 }
 
 .orbit-note .map-label {
+  font: 400 11px/1.2 var(--font-ui);
+  letter-spacing: 0.025em;
   color: #ffd9c5;
 }
 
@@ -2009,6 +2005,13 @@ button.map-object:focus-visible .map-disc {
   top: auto;
   bottom: 60%;
   left: 56%;
+  transform: none;
+}
+
+.orbit-note[data-pos="bottom-left"] .map-label {
+  top: 64%;
+  left: auto;
+  right: 58%;
   transform: none;
 }
 
@@ -2467,11 +2470,6 @@ button.map-object.is-hovered .map-label {
   color: var(--text-muted);
 }
 
-.brief-summary.is-cn {
-  font: 400 12px/1.3 var(--font-article);
-  color: #ffdfd0;
-}
-
 .brief-tag {
   flex-shrink: 0;
   padding: 1px 7px;
@@ -2574,6 +2572,24 @@ button.map-object.is-hovered .map-label {
     --disc: 4.5px !important;
   }
 
+  .map-label {
+    font-size: 11px;
+  }
+
+  .map-role {
+    font-size: 9.5px;
+  }
+
+  .orbit-note .map-label {
+    font-size: 8.5px;
+    letter-spacing: 0.01em;
+  }
+
+  .orbit-note[data-pos="bottom-left"] .map-label {
+    top: 72%;
+    right: 62%;
+  }
+
   .map-object[aria-current]::before {
     width: calc(var(--disc, 11px) + 5px);
     height: calc(var(--disc, 11px) + 5px);
@@ -2588,10 +2604,6 @@ button.map-object.is-hovered .map-label {
 
   .idle-mobile {
     display: inline;
-  }
-
-  .map-label.is-cn {
-    font-size: 10px;
   }
 
   .astro-legend {

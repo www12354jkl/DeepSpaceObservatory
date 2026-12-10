@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { RouterLink } from 'vue-router';
+import { RouterLink, useRouter } from 'vue-router';
 import { CometField, type CometKind } from '@/scene/CometField';
-import { SolarEngine, type ScreenPoint, type TimelinePoint } from '@/scene/SolarEngine';
+import { SolarEngine, type MarsSurfacePhase, type ScreenPoint, type TimelinePoint } from '@/scene/SolarEngine';
+import type { MarsTargetPoint } from '@/scene/MarsOutpostScene';
+import type { WorldKey } from '@/config/worlds';
+import { MARS_SURFACE_PATH, type MarsTargetId } from '@/data/marsProjects';
 import { useFlight } from '@/composables/useFlight';
 import { useSolarClock } from '@/composables/useSolarClock';
 import { useOrbitalView } from '@/composables/useOrbitalView';
@@ -10,12 +13,28 @@ import { useUranusTimeline } from '@/composables/useUranusTimeline';
 import { useHud } from '@/composables/useHud';
 import { profile } from '@/data/profile';
 
+const props = defineProps<{
+  marsSurface: boolean;
+  marsHoveredStation: MarsTargetId | null;
+  marsReading: boolean;
+}>();
+const emit = defineEmits<{
+  marsTargets: [points: MarsTargetPoint[]];
+  marsPhase: [phase: MarsSurfacePhase];
+}>();
+const router = useRouter();
+
 const starsCanvasRef = ref<HTMLCanvasElement | null>(null);
 const cometCanvasRef = ref<HTMLCanvasElement | null>(null);
 const dustCanvasRef = ref<HTMLCanvasElement | null>(null);
 const starfieldRef = ref<HTMLDivElement | null>(null);
 const accentSkyRef = ref<HTMLDivElement | null>(null);
 const planetCanvasRef = ref<HTMLCanvasElement | null>(null);
+const marsDustRef = ref<HTMLDivElement | null>(null);
+const marsPhase = ref<MarsSurfacePhase>('orbit');
+const marsSkyVisible = ref(false);
+let marsTap: { id: number; x: number; y: number } | null = null;
+let departureAfterAscent: WorldKey | null = null;
 
 const {
   currentWorld,
@@ -255,13 +274,14 @@ function updateBackgroundInertia(marsBlend: number, marsVelocity: number) {
 
 function syncCometPause() {
   cometField?.setPaused(
-    !sceneReady.value || isFlying.value || isStarMapOpen.value || document.hidden,
+    !sceneReady.value || isFlying.value || isStarMapOpen.value || marsPhase.value !== 'orbit' || document.hidden,
   );
 }
 
 function handleReducedMotionChange() {
   if (reducedMotionQuery.matches) {
     snapInertiaToTarget();
+    engine?.setMarsSurfacePointer(0, 0);
   }
   cometField?.setReducedMotion(reducedMotionQuery.matches);
 }
@@ -310,10 +330,14 @@ function pauseSatellites(paused: boolean) {
 }
 
 function handlePointerDown(event: PointerEvent) {
-  if (event.button !== 0 || !engine) return;
+  if (event.button !== 0 || !engine || marsPhase.value !== 'orbit') return;
   const target = event.target as HTMLElement | null;
   if (target?.closest(UI_SELECTOR)) return;
   if (uranusPointerId !== null) return;
+  if (engine.isPointerOverMars(event.clientX, event.clientY)) {
+    marsTap = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    return;
+  }
   if (engine.handleUranusPointerDown(event.clientX, event.clientY)) {
     uranusPointerId = event.pointerId;
     document.documentElement.dataset.uranusPointer = 'active';
@@ -365,6 +389,19 @@ function updatePointerStars(event: PointerEvent) {
 }
 
 function handlePointerMove(event: PointerEvent) {
+  if (marsPhase.value === 'surface') {
+    if (
+      event.pointerType === 'mouse' &&
+      pointerMotion.matches &&
+      !isStarMapOpen.value
+    ) {
+      const nx = 0.5 - event.clientX / window.innerWidth;
+      const ny = 0.5 - event.clientY / window.innerHeight;
+      engine?.setMarsSurfacePointer(nx, ny);
+    }
+    return;
+  }
+  if (marsPhase.value !== 'orbit') return;
   if (uranusPointerId !== null && event.pointerId !== uranusPointerId) return;
   if (
     event.pointerType === 'mouse' &&
@@ -383,9 +420,11 @@ function handlePointerMove(event: PointerEvent) {
 }
 
 function resetPointerDrift() {
+  marsTap = null;
   setHudPointer(0, 0);
   engine?.clearHover();
   engine?.setUranusDetailPointer();
+  engine?.setMarsSurfacePointer(0, 0);
   previousPointer = undefined;
   window.clearTimeout(tailTimer);
   accentSkyRef.value?.style.removeProperty('--cursor-x');
@@ -397,6 +436,16 @@ function resetPointerDrift() {
 }
 
 function handlePointerUp(event: PointerEvent) {
+  if (marsTap?.id === event.pointerId) {
+    const tap = marsTap;
+    marsTap = null;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest(UI_SELECTOR) && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) < 7 &&
+        engine?.isPointerOverMars(event.clientX, event.clientY)) {
+      void router.push(MARS_SURFACE_PATH);
+    }
+    return;
+  }
   if (uranusPointerId === event.pointerId) {
     uranusPointerId = null;
     engine?.handlePointerUp(event.clientX, event.clientY);
@@ -411,6 +460,7 @@ function handlePointerUp(event: PointerEvent) {
 }
 
 function handlePointerCancel(event: PointerEvent) {
+  if (marsTap?.id === event.pointerId) marsTap = null;
   if (uranusPointerId === event.pointerId) {
     uranusPointerId = null;
     engine?.handlePointerUp();
@@ -518,6 +568,9 @@ onMounted(() => {
         setEarthDragState(hovering ? 'ready' : '');
       }
     },
+    onMarsHoverChange: (hovering) => {
+      document.documentElement.toggleAttribute('data-mars-pointer', hovering);
+    },
     onUranusHoverChange: (hovering) => {
       uranusHovered.value = hovering;
       if (uranusPointerId !== null) return;
@@ -529,6 +582,24 @@ onMounted(() => {
       if (window.innerWidth > 760 && showUranusOverlay.value) satellitePoints.value = points;
     },
     onUranusTimeline: (points) => { timelinePoints.value = points; },
+    onMarsTargets: (points) => emit('marsTargets', points),
+    onMarsPhase: (phase, surface, dust) => {
+      marsSkyVisible.value = surface;
+      if (marsDustRef.value) marsDustRef.value.style.opacity = dust.toFixed(3);
+      if (marsPhase.value !== phase) {
+        marsPhase.value = phase;
+        if (phase !== 'surface') engine?.setMarsSurfacePointer(0, 0);
+        emit('marsPhase', phase);
+        syncCometPause();
+      }
+      if (phase === 'orbit' && departureAfterAscent) {
+        const next = departureAfterAscent;
+        departureAfterAscent = null;
+        queueMicrotask(() => {
+          if (currentWorld.value === next) startPlanetFlight(next);
+        });
+      }
+    },
   });
 
   registerBridge({
@@ -538,6 +609,8 @@ onMounted(() => {
 
   engine.setUranusMilestone(selectedMilestone.value);
   engine.setDetailMode(isDetailView.value, true);
+  engine.setMarsHoveredStation(props.marsHoveredStation);
+  engine.setMarsReading(props.marsReading);
   void engine.mount(planetCanvasRef.value, currentWorld.value);
   window.addEventListener('resize', handleResize);
   window.addEventListener('pointerdown', handlePointerDown);
@@ -551,21 +624,37 @@ onMounted(() => {
   reducedMotionQuery.addEventListener('change', handleReducedMotionChange);
 });
 
+function startPlanetFlight(world: WorldKey) {
+  if (engine) setFlying(engine.flyTo(world, { mode: flightMode.value }));
+}
+
 watch(currentWorld, (next) => {
   uranusPointerId = null;
   uranusHovered.value = false;
   delete document.documentElement.dataset.uranusPointer;
   pauseSatellites(false);
   cometField?.setWorld(next);
-  if (!engine) return;
-  const startedFlying = engine.flyTo(next, { mode: flightMode.value });
-  setFlying(startedFlying);
+  if (engine && marsPhase.value !== 'orbit') {
+    departureAfterAscent = next;
+    setFlying(true);
+    engine.setMarsSurface(false);
+  } else {
+    startPlanetFlight(next);
+  }
 });
 
 watch(isDetailView, (detail) => {
   engine?.setDetailMode(detail);
   pauseSatellites(false);
 });
+
+watch(() => props.marsSurface, (surface) => {
+  engine?.setMarsSurface(surface);
+  syncCometPause();
+});
+
+watch(() => props.marsHoveredStation, (id) => engine?.setMarsHoveredStation(id));
+watch(() => props.marsReading, (reading) => engine?.setMarsReading(reading));
 
 watch(selectedMilestone, (index) => engine?.setUranusMilestone(index));
 
@@ -623,11 +712,12 @@ onBeforeUnmount(() => {
   engine?.dispose();
   engine = null;
   delete document.documentElement.dataset.uranusPointer;
+  delete document.documentElement.dataset.marsPointer;
 });
 </script>
 
 <template>
-  <div ref="starfieldRef" class="starfield" aria-hidden="true">
+  <div v-show="!marsSkyVisible" ref="starfieldRef" class="starfield" aria-hidden="true">
     <img class="layer-galaxy" src="/textures/deep-sky.webp" alt="" fetchpriority="high" />
     <div class="layer-galaxy-veil" />
     <div class="layer-galaxy-veil is-uranus" />
@@ -648,12 +738,14 @@ onBeforeUnmount(() => {
       />
     </div>
   </div>
+  <div v-if="marsSkyVisible" class="mars-sky" aria-hidden="true" />
   <canvas
     ref="planetCanvasRef"
     class="space-canvas"
     :class="{ 'is-dimmed': isStarMapOpen }"
     aria-hidden="true"
   />
+  <div ref="marsDustRef" class="mars-handoff-dust" :data-phase="marsPhase" aria-hidden="true" />
   <Transition name="uranus-overlay">
     <div
       v-if="showUranusOverlay && !isDetailView"
@@ -726,6 +818,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .starfield,
+.mars-sky,
+.mars-handoff-dust,
 .space-canvas {
   position: fixed;
   inset: 0;
@@ -733,6 +827,143 @@ onBeforeUnmount(() => {
   height: 100%;
   pointer-events: none;
 }
+
+.mars-sky {
+  background:
+    radial-gradient(
+      ellipse 46% 30% at -4% 43%,
+      rgba(255, 206, 168, 0.78),
+      rgba(255, 166, 126, 0.42) 34%,
+      rgba(214, 125, 102, 0.14) 58%,
+      transparent 78%
+    ),
+    radial-gradient(
+      ellipse 92% 24% at 24% 45%,
+      rgba(236, 164, 130, 0.34),
+      rgba(176, 114, 102, 0.16) 54%,
+      transparent 82%
+    ),
+    radial-gradient(
+      ellipse 70% 28% at 86% 36%,
+      rgba(116, 84, 122, 0.24),
+      transparent 72%
+    ),
+    linear-gradient(
+      180deg,
+      #040710 0%,
+      #090e1c 12%,
+      #13192b 22%,
+      #27253a 31%,
+      #4d3c4d 37.5%,
+      #845d5c 43%,
+      #ae7c6a 48.5%,
+      #9a6554 57%,
+      #6f3d34 100%
+    );
+}
+
+.mars-sky::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 46%;
+  background: url('/textures/deep-sky.webp') 59% 21% / max(116vw, 960px) auto no-repeat;
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.72) 40%, rgba(0, 0, 0, 0.16) 72%, transparent 95%);
+  mix-blend-mode: screen;
+  opacity: 0.9;
+  filter: saturate(1.08) contrast(1.04);
+}
+
+.mars-sky::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 12% 9%, rgba(218, 229, 255, 0.56) 0.55px, transparent 1.45px),
+    radial-gradient(circle at 22% 16%, rgba(246, 232, 222, 0.44) 0.5px, transparent 1.35px),
+    radial-gradient(circle at 31% 7%, rgba(215, 228, 255, 0.52) 0.55px, transparent 1.45px),
+    radial-gradient(circle at 38% 12%, rgba(242, 227, 218, 0.68) 0.7px, transparent 1.65px),
+    radial-gradient(circle at 46% 21%, rgba(224, 222, 240, 0.42) 0.5px, transparent 1.3px),
+    radial-gradient(circle at 53% 18%, rgba(211, 224, 252, 0.74) 0.7px, transparent 1.65px),
+    radial-gradient(circle at 59% 11%, rgba(246, 224, 204, 0.48) 0.55px, transparent 1.4px),
+    radial-gradient(circle at 64% 8%, rgba(214, 228, 255, 0.76) 0.75px, transparent 1.75px),
+    radial-gradient(circle at 67% 22%, rgba(226, 218, 232, 0.56) 0.6px, transparent 1.45px),
+    radial-gradient(circle at 73% 15%, rgba(216, 228, 252, 0.46) 0.55px, transparent 1.35px),
+    radial-gradient(circle at 78% 14%, rgba(214, 226, 252, 0.72) 0.68px, transparent 1.6px),
+    radial-gradient(circle at 83% 7%, rgba(245, 236, 228, 0.52) 0.55px, transparent 1.4px),
+    radial-gradient(circle at 88% 24%, rgba(215, 224, 248, 0.46) 0.5px, transparent 1.35px),
+    radial-gradient(circle at 93% 13%, rgba(220, 232, 255, 0.54) 0.6px, transparent 1.45px);
+}
+
+.mars-handoff-dust {
+  z-index: 5;
+  opacity: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      ellipse 84% 78% at 50% 48%,
+      transparent 34%,
+      rgba(28, 12, 16, 0.44) 76%,
+      rgba(16, 7, 11, 0.72) 100%
+    ),
+    radial-gradient(
+      ellipse 68% 48% at 18% 44%,
+      rgba(244, 174, 130, 0.74),
+      rgba(206, 124, 88, 0.34) 44%,
+      transparent 74%
+    ),
+    radial-gradient(
+      ellipse 72% 54% at 74% 58%,
+      rgba(196, 114, 79, 0.62),
+      rgba(145, 76, 59, 0.28) 48%,
+      transparent 76%
+    ),
+    linear-gradient(
+      180deg,
+      #3c242b 0%,
+      #7d473a 28%,
+      #ae6a4c 52%,
+      #7f4536 78%,
+      #3c1f23 100%
+    );
+}
+
+.mars-handoff-dust::before {
+  content: '';
+  position: absolute;
+  inset: -12% -16%;
+  background:
+    radial-gradient(ellipse 56% 22% at 28% 36%, rgba(255, 206, 168, 0.34), transparent 70%),
+    radial-gradient(ellipse 64% 26% at 68% 54%, rgba(235, 162, 119, 0.28), transparent 72%),
+    radial-gradient(ellipse 52% 20% at 44% 72%, rgba(84, 38, 36, 0.34), transparent 70%),
+    repeating-linear-gradient(
+      -7deg,
+      transparent 0 42px,
+      rgba(255, 214, 184, 0.045) 42px 64px,
+      transparent 64px 128px
+    );
+  filter: blur(18px);
+}
+
+.mars-handoff-dust[data-phase="landing"]::before,
+.mars-handoff-dust[data-phase="ascent"]::before {
+  animation: mars-dust-drift 2.4s ease-in-out infinite alternate;
+}
+
+.mars-handoff-dust::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0.2;
+  mix-blend-mode: soft-light;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='d'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23d)'/%3E%3C/svg%3E");
+}
+
+@keyframes mars-dust-drift {
+  from { transform: translate3d(-2.5%, 1.2%, 0) scale(1.02); }
+  to { transform: translate3d(2.5%, -1.4%, 0) scale(1.06); }
+}
+
+:global(:root[data-mars-pointer] body) { cursor: pointer; }
 
 .starfield {
   overflow: hidden;
@@ -1013,6 +1244,10 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .mars-handoff-dust[data-phase="landing"]::before,
+  .mars-handoff-dust[data-phase="ascent"]::before {
+    animation: none;
+  }
   .uranus-overlay-enter-active, .uranus-overlay-leave-active,
   .uranus-label-enter-active, .uranus-label-leave-active { transition: none; }
   .layer-galaxy {

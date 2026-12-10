@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { WorldKey } from '@/config/worlds';
+import type { MarsTargetId } from '@/data/marsProjects';
 import type { HudBearing, HudLockedPlanet } from '@/composables/useHud';
+import { MarsOutpostScene, type MarsTargetPoint } from './MarsOutpostScene';
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
   MOON_FRAGMENT_SHADER,
@@ -13,6 +15,7 @@ import {
 
 export type FlightSpeedMode = 'cruise' | 'warp';
 export type SolarClockMode = 'realtime' | 'slow' | 'manual';
+export type MarsSurfacePhase = 'orbit' | 'landing' | 'surface' | 'ascent';
 
 export interface FlyOptions {
   mode?: FlightSpeedMode;
@@ -52,10 +55,13 @@ export interface SolarEngineCallbacks {
   onTelemetry?: (telemetry: EngineTelemetry) => void;
   onArrived?: (world: WorldKey) => void;
   onEarthHoverChange?: (hovering: boolean) => void;
+  onMarsHoverChange?: (hovering: boolean) => void;
   onUranusHoverChange?: (hovering: boolean) => void;
   onPlanetClick?: () => void;
   onUranusSatellites?: (points: ScreenPoint[]) => void;
   onUranusTimeline?: (points: TimelinePoint[]) => void;
+  onMarsTargets?: (points: MarsTargetPoint[]) => void;
+  onMarsPhase?: (phase: MarsSurfacePhase, surfaceVisible: boolean, dust: number) => void;
 }
 
 export interface TimelinePoint { x: number; y: number }
@@ -256,6 +262,16 @@ function evalCubic(
  */
 export class SolarEngine {
   private renderer: THREE.WebGLRenderer | null = null;
+  private marsOutpost: MarsOutpostScene | null = null;
+  private marsSurfaceRequested = false;
+  private marsSurfaceProgress = 0;
+  private marsSurfacePhase: MarsSurfacePhase = 'orbit';
+  private marsHoveredStation: MarsTargetId | null = null;
+  private marsPointerX = 0;
+  private marsPointerY = 0;
+  private marsReading = false;
+  private readonly marsApproachPosition = new THREE.Vector3();
+  private readonly marsApproachTarget = new THREE.Vector3();
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 140);
   private callbacks: SolarEngineCallbacks;
@@ -329,6 +345,8 @@ export class SolarEngine {
   private earth4kScheduled = false;
   private earth4kIdleHandle: number | null = null;
   private earth4kTimeoutHandle: number | null = null;
+  private earth4kNotBefore = 0;
+  private readonly earth4kQueue: { key: 'day' | 'clouds' | 'night'; texture: THREE.Texture }[] = [];
 
   // 航程状态（锁住曲线端点 + 带刹车加速度惯性，支持零跳变半途折返）
   private readonly cruiseRate = 1 / 3;
@@ -579,33 +597,69 @@ export class SolarEngine {
         });
         return;
       }
-      let upgradedAny = false;
       results.forEach((res, idx) => {
         const [uniformKey, name] = entries[idx];
         if (res.status === 'fulfilled') {
-          this.replaceUniformTexture(this.earthMaterial!, uniformKey, res.value);
-          upgradedAny = true;
+          this.earth4kQueue.push({ key: uniformKey, texture: res.value });
         } else {
           console.warn(`Background Earth 4K texture "${name}" skipped:`, res.reason);
         }
       });
-      if (upgradedAny && this.ready && this.motionQuery.matches) this.render(0);
+      this.scheduleEarth4kUpload();
     };
 
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-    };
-    if (typeof idleWindow.requestIdleCallback === 'function') {
-      this.earth4kIdleHandle = idleWindow.requestIdleCallback(() => {
+    this.runEarthTextureTaskWhenIdle(() => void runUpgrade());
+  }
+
+  private runEarthTextureTaskWhenIdle(task: () => void): void {
+    if (typeof window.requestIdleCallback === 'function') {
+      this.earth4kIdleHandle = window.requestIdleCallback(() => {
         this.earth4kIdleHandle = null;
-        void runUpgrade();
+        task();
       }, { timeout: 1400 });
     } else {
       this.earth4kTimeoutHandle = window.setTimeout(() => {
         this.earth4kTimeoutHandle = null;
-        void runUpgrade();
+        task();
       }, 450);
     }
+  }
+
+  private scheduleEarth4kUpload(): void {
+    if (this.disposed || !this.earth4kQueue.length || this.routeFrom !== this.routeTo || this.marsIsTransferring ||
+        this.earth4kIdleHandle !== null || this.earth4kTimeoutHandle !== null) return;
+
+    const wait = this.earth4kNotBefore - performance.now();
+    if (wait > 0) {
+      this.earth4kTimeoutHandle = window.setTimeout(() => {
+        this.earth4kTimeoutHandle = null;
+        this.scheduleEarth4kUpload();
+      }, wait);
+      return;
+    }
+
+    this.runEarthTextureTaskWhenIdle(() => {
+      if (!this.renderer || !this.earthMaterial || this.disposed ||
+          this.routeFrom !== this.routeTo || this.marsIsTransferring) return;
+      if (performance.now() < this.earth4kNotBefore) {
+        this.scheduleEarth4kUpload();
+        return;
+      }
+
+      const next = this.earth4kQueue.shift();
+      if (!next) return;
+      // Upload only one layer in this idle window, before the next render can bind it.
+      try {
+        this.renderer.initTexture(next.texture);
+        this.replaceUniformTexture(this.earthMaterial, next.key, next.texture);
+        if (this.motionQuery.matches) this.render(0);
+      } catch (error) {
+        next.texture.dispose();
+        console.warn(`Background Earth 4K upload "${next.key}" skipped:`, error);
+      }
+      this.earth4kNotBefore = performance.now() + 160;
+      this.scheduleEarth4kUpload();
+    });
   }
 
   async mount(canvas: HTMLCanvasElement, initialWorld: WorldKey = 'earth'): Promise<void> {
@@ -620,6 +674,9 @@ export class SolarEngine {
 
     try {
       this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+      this.renderer.shadowMap.enabled = true;
+      // Three.js r187 removed PCFSoftShadowMap (warns & falls back to soft PCFShadowMap with shadow.radius).
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
       const earthPlaceholderDay = this.trackTexture(createSolidTexture(14, 24, 42, THREE.SRGBColorSpace));
       const earthPlaceholderBlack = this.trackTexture(createSolidTexture(0, 0, 0, THREE.NoColorSpace));
       const marsPlaceholderDay = this.trackTexture(createSolidTexture(96, 48, 34, THREE.SRGBColorSpace));
@@ -627,37 +684,35 @@ export class SolarEngine {
       this.sharedPlaceholders.add(earthPlaceholderBlack);
       this.sharedPlaceholders.add(marsPlaceholderDay);
 
-      let earthDay: THREE.Texture = earthPlaceholderDay;
-      let earthClouds: THREE.Texture = earthPlaceholderBlack;
-      let earthNight: THREE.Texture = earthPlaceholderBlack;
-      let earthSpecular: THREE.Texture = earthPlaceholderBlack;
-      let marsDay: THREE.Texture = marsPlaceholderDay;
-
-      if (initialIndex === 1) {
-        marsDay = await this.loadPlanetTexture('mars-2k');
-        if (this.disposed) {
-          marsDay.dispose();
-          return;
-        }
-        this.trackTexture(marsDay);
-      } else if (initialIndex === 0) {
-        const bundle = await this.loadEarth2kBundle(true);
-        if (!bundle || this.disposed) return;
-        earthDay = this.trackTexture(bundle.day);
-        if (bundle.clouds) earthClouds = this.trackTexture(bundle.clouds);
-        if (bundle.night) earthNight = this.trackTexture(bundle.night);
-        if (bundle.specular) earthSpecular = this.trackTexture(bundle.specular);
+      const [earthResult, marsResult] = await Promise.allSettled([
+        this.loadEarth2kBundle(initialIndex === 0),
+        initialIndex === 1 ? this.loadPlanetTexture('mars-2k') : null,
+      ] as const);
+      const earthBundle = earthResult.status === 'fulfilled' ? earthResult.value : null;
+      const marsTexture = marsResult.status === 'fulfilled' ? marsResult.value : null;
+      const earthTextures = [earthBundle?.day, earthBundle?.clouds, earthBundle?.night, earthBundle?.specular];
+      if (this.disposed || earthResult.status === 'rejected' || marsResult.status === 'rejected') {
+        [...earthTextures, marsTexture].forEach(tex => tex?.dispose());
+        if (this.disposed) return;
+        if (earthResult.status === 'rejected') throw earthResult.reason;
+        if (marsResult.status === 'rejected') throw marsResult.reason;
       }
+
+      const earthDay = earthBundle?.day ?? earthPlaceholderDay;
+      const earthClouds = earthBundle?.clouds ?? earthPlaceholderBlack;
+      const earthNight = earthBundle?.night ?? earthPlaceholderBlack;
+      const earthSpecular = earthBundle?.specular ?? earthPlaceholderBlack;
+      const marsDay = marsTexture ? this.trackTexture(marsTexture) : marsPlaceholderDay;
 
       const surfaceBase = new THREE.ShaderMaterial({
         uniforms: {
           light: this.lightUniform,
           rim: { value: new THREE.Color() },
           cloudShift: this.cloudShiftUniform,
-          clouds: { value: earthClouds },
-          night: { value: earthNight },
-          specular: { value: earthSpecular },
-          day: { value: earthDay },
+          clouds: { value: earthPlaceholderBlack },
+          night: { value: earthPlaceholderBlack },
+          specular: { value: earthPlaceholderBlack },
+          day: { value: earthPlaceholderDay },
           isEarth: { value: true },
         },
         vertexShader: PLANET_VERTEX_SHADER,
@@ -696,6 +751,10 @@ export class SolarEngine {
         material.uniforms.rim.value.setHex(world.rim);
 
         if (world.key === 'earth') {
+          // ShaderMaterial.clone() also clones texture uniforms, so bind the warmed maps after cloning.
+          material.uniforms.clouds.value = earthClouds;
+          material.uniforms.night.value = earthNight;
+          material.uniforms.specular.value = earthSpecular;
           this.earthMaterial = material;
         } else if (world.key === 'mars') {
           this.marsMaterial = material;
@@ -748,6 +807,13 @@ export class SolarEngine {
       });
       surfaceBase.dispose();
       atmosphereBase.dispose();
+
+      // Warm the low-resolution Earth maps even when we start on another planet.
+      for (const tex of earthTextures) {
+        if (!tex) continue;
+        this.trackTexture(tex);
+        this.renderer.initTexture(tex);
+      }
 
       // 地球首帧精准对准真实 UTC 天文经度
       this.globes[0].rotation.y = this.localHourToEarthSpin(this.smoothSolarHour);
@@ -814,11 +880,10 @@ export class SolarEngine {
       this.startLoop();
       this.callbacks.onReady?.();
 
-      // 非阻塞后台预加载：先 2K 秒开，再预拉另一颗星球并静默升 4K
-      if (initialIndex === 0) {
+      if (earthBundle) {
         this.earth2kPromise = Promise.resolve();
         this.scheduleEarth4kUpgrade();
-      } else void this.ensureEarth2kTextures();
+      }
       if (initialIndex === 1) this.marsTexturePromise = Promise.resolve();
       else void this.ensureMarsTexture();
     } catch (error) {
@@ -956,7 +1021,7 @@ export class SolarEngine {
       this.callbacks.onEarthHoverChange?.(false);
     }
     if (blocked) {
-      this.lastHoverMars = false;
+      this.updateMarsHover(false);
       this.uranusPointer = null;
       this.updateUranusHover(false);
     }
@@ -971,7 +1036,7 @@ export class SolarEngine {
       changed = true;
     }
     if (this.lastHoverMars) {
-      this.lastHoverMars = false;
+      this.updateMarsHover(false);
       changed = true;
     }
     if (!this.uranusPointer && this.lastHoverUranus) {
@@ -1007,9 +1072,16 @@ export class SolarEngine {
     return this.raycaster.intersectObject(globe, false).length > 0;
   }
 
-  private isPointerOverMars(x: number, y: number): boolean {
+  isPointerOverMars(x: number, y: number): boolean {
     return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'mars' &&
+      !this.marsSurfaceRequested && this.marsSurfaceProgress === 0 &&
       this.destination === 1 && this.routeFrom === this.routeTo && this.hitsGlobe(1, x, y);
+  }
+
+  private updateMarsHover(hover: boolean): void {
+    if (hover === this.lastHoverMars) return;
+    this.lastHoverMars = hover;
+    this.callbacks.onMarsHoverChange?.(hover);
   }
 
   private isPointerOverUranus(x: number, y: number): boolean {
@@ -1065,7 +1137,7 @@ export class SolarEngine {
       }
       const overMars = !isOverUi && this.isPointerOverMars(clientX, clientY);
       if (overMars !== this.lastHoverMars) {
-        this.lastHoverMars = overMars;
+        this.updateMarsHover(overMars);
         if (this.motionQuery.matches) this.render(0);
       }
       return;
@@ -1130,6 +1202,69 @@ export class SolarEngine {
     }
   }
 
+  setMarsSurface(active: boolean): void {
+    if (active === this.marsSurfaceRequested) return;
+    this.marsSurfaceRequested = active;
+    this.updateMarsHover(false);
+    if (active && !this.marsOutpost) {
+      const outpost = new MarsOutpostScene();
+      outpost.setHoveredStation(this.marsHoveredStation);
+      outpost.setPointer(this.marsPointerX, this.marsPointerY);
+      outpost.setReading(this.marsReading);
+      this.marsOutpost = outpost;
+    }
+    if (this.motionQuery.matches) this.render(0);
+  }
+
+  setMarsDishTargeted(targeted: boolean): void {
+    this.marsHoveredStation = targeted ? 'pulseim' : null;
+    this.marsOutpost?.setDishTargeted(targeted);
+    if (this.motionQuery.matches && this.marsSurfaceProgress >= 0.5) this.render(0);
+  }
+
+  setMarsHoveredStation(id: MarsTargetId | null): void {
+    this.marsHoveredStation = id;
+    this.marsOutpost?.setHoveredStation(id);
+    if (this.motionQuery.matches && this.marsSurfaceProgress >= 0.5) this.render(0);
+  }
+
+  setMarsSurfacePointer(nx = 0, ny = 0): void {
+    this.marsPointerX = clamp(nx, -0.5, 0.5);
+    this.marsPointerY = clamp(ny, -0.5, 0.5);
+    this.marsOutpost?.setPointer(this.marsPointerX, this.marsPointerY);
+  }
+
+  setMarsReading(reading: boolean): void {
+    this.marsReading = reading;
+    this.marsOutpost?.setReading(reading);
+    if (this.motionQuery.matches && this.marsSurfaceProgress >= 0.5) this.render(0);
+  }
+
+  private get marsIsTransferring(): boolean {
+    return this.marsSurfaceProgress !== Number(this.marsSurfaceRequested);
+  }
+
+  private updateMarsSurface(dt: number): boolean {
+    const target = Number(this.marsSurfaceRequested);
+    const previous = this.marsSurfaceProgress;
+    const step = dt / 1.75;
+    const progress = this.motionQuery.matches ? target : previous + clamp(target - previous, -step, step);
+    this.marsSurfaceProgress = progress;
+
+    const surfaceVisible = progress >= 0.5;
+    const phase = progress === target
+      ? (surfaceVisible ? 'surface' : 'orbit')
+      : (target === 1 ? 'landing' : 'ascent');
+    if (progress !== previous || phase !== this.marsSurfacePhase) {
+      this.marsSurfacePhase = phase;
+      // Cover the scene switch with the thickest part of the atmospheric dust.
+      const dust = smootherstep(progress, 0.27, 0.47) * (1 - smootherstep(progress, 0.53, 0.75));
+      this.callbacks.onMarsPhase?.(phase, surfaceVisible, dust);
+      if (progress === target) this.scheduleEarth4kUpload();
+    }
+    return surfaceVisible;
+  }
+
   resize(width: number, height: number): void {
     if (!this.renderer || width <= 0 || height <= 0) return;
     this.camera.aspect = width / height;
@@ -1145,7 +1280,7 @@ export class SolarEngine {
     this.uranusPointer = null;
     this.updateUranusHover(false);
     if (nextIdx !== 1) {
-      this.lastHoverMars = false;
+      this.updateMarsHover(false);
     }
     if (!this.ready) {
       this.destination = nextIdx;
@@ -1182,7 +1317,7 @@ export class SolarEngine {
     const reversing = flying && (nextIdx === this.routeTo || (nextIdx === this.routeFrom && !this.launch));
     if (!reversing) {
       this.flightHeadingFrom = this.currentHeadingDeg;
-      this.lastHoverMars = false;
+      this.updateMarsHover(false);
       this.launch = flying || this.detailPosition > 0.001 ? {
         pos: this.camPos.clone(),
         target: this.lookTarget.clone(),
@@ -1222,7 +1357,12 @@ export class SolarEngine {
     const wasFlying = this.routeFrom !== this.routeTo;
     this.dockAtDestination();
     this.render(dt);
-    if (wasFlying) this.callbacks.onArrived?.(this.logicalWorld);
+    if (wasFlying) {
+      // Leave the arrival title and its camera transition time to settle.
+      this.earth4kNotBefore = performance.now() + 1800;
+      this.callbacks.onArrived?.(this.logicalWorld);
+      this.scheduleEarth4kUpload();
+    }
   }
 
   private easeFlight(u: number): number {
@@ -1300,8 +1440,19 @@ export class SolarEngine {
       return;
     }
     let previous: number | undefined;
+    let renderedReducedFrame = false;
     this.renderer.setAnimationLoop((time) => {
-      if (this.motionQuery.matches || this.disposed) return;
+      if (this.disposed) return;
+      if (this.motionQuery.matches) {
+        // History navigation can leave a media query matching before its change event is delivered.
+        if (!renderedReducedFrame) {
+          renderedReducedFrame = true;
+          this.completeFlight(0);
+        }
+        previous = undefined;
+        return;
+      }
+      renderedReducedFrame = false;
       const elapsed = Math.min((time - (previous ?? time)) / 1000, 0.05);
       previous = time;
 
@@ -1330,9 +1481,15 @@ export class SolarEngine {
 
   private render(dt: number): void {
     if (!this.renderer || !this.ready) return;
+    const flying = this.routeFrom !== this.routeTo;
+    if (!flying && this.logicalWorld === 'mars' && this.updateMarsSurface(dt) && this.marsOutpost) {
+      const descent = smootherstep(this.marsSurfaceProgress, 0.5, 1);
+      const points = this.marsOutpost.render(this.renderer, descent, dt, this.motionQuery.matches);
+      if (points) this.callbacks.onMarsTargets?.(points);
+      return;
+    }
     const compact = window.innerWidth <= 760;
     const aspect = this.camera.aspect;
-    const flying = this.routeFrom !== this.routeTo;
     const narrowUranusFlight = compact && (this.routeFrom === 2 || this.routeTo === 2);
     const home = this.worlds[0];
     const marsWorld = this.worlds[1];
@@ -1374,6 +1531,19 @@ export class SolarEngine {
       const dock = this.getDockPose(this.destination, compact, aspect, this.detailPosition);
       this.camPos.copy(dock.pos);
       this.lookTarget.copy(dock.target);
+      if (this.destination === 1 && this.marsSurfaceProgress > 0) {
+        const dive = smootherstep(this.marsSurfaceProgress, 0, 0.5);
+        this.camPos.lerp(this.marsApproachPosition.set(
+          marsWorld.x - marsWorld.radius * 0.19,
+          marsWorld.y + marsWorld.radius * 0.28,
+          marsWorld.z + marsWorld.radius * 1.46,
+        ), dive);
+        this.lookTarget.lerp(this.marsApproachTarget.set(
+          marsWorld.x + marsWorld.radius * 0.08,
+          marsWorld.y + marsWorld.radius * 0.12,
+          marsWorld.z,
+        ), dive);
+      }
       if (this.destination === 2) {
         // Move the camera and its target together, keeping the rim and ring in the same plane.
         const worldPerPixel = (2 * dock.frame / window.innerHeight) * this.detailPosition;
@@ -1876,8 +2046,10 @@ export class SolarEngine {
     }
     this.motionQuery.removeEventListener('change', this.handleMotionChange);
     this.renderer?.setAnimationLoop(null);
+    this.marsOutpost?.dispose();
     this.renderer?.dispose();
     this.renderer = null;
+    this.earth4kQueue.splice(0).forEach(({ texture }) => texture.dispose());
     this.textures.forEach((t) => t.dispose());
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());
