@@ -1,18 +1,77 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { MARS_ORBIT_PATH, MARS_PROJECTS, MARS_README_PATH, MARS_SURFACE_PATH, marsProjectPath, type MarsTargetId } from '@/data/marsProjects';
+import MarsProjectTopology from '@/components/MarsProjectTopology.vue';
+import { MARS_ORBIT_PATH, MARS_PROJECTS, MARS_README_PATH, MARS_SURFACE_PATH, marsProjectPath, type MarsProject, type MarsTargetId } from '@/data/marsProjects';
 import { useFlight } from '@/composables/useFlight';
-import type { MarsTargetPoint } from '@/scene/MarsOutpostScene';
+import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
+import { expandTerminalQuad, terminalMatrix } from '@/scene/marsTerminalProjection';
 
-const props = defineProps<{ targets: MarsTargetPoint[] }>();
-const emit = defineEmits<{ stationHover: [id: MarsTargetId | null] }>();
+const props = defineProps<{ targets: MarsTargetPoint[]; terminalQuad: MarsTerminalQuad | null }>();
+const emit = defineEmits<{ stationHover: [id: MarsTargetId | null]; terminalFocus: [progress: number] }>();
 const route = useRoute();
 const router = useRouter();
 const { isStarMapOpen } = useFlight();
+const readmeStage = ref<HTMLElement | null>(null);
 const readmeTitle = ref<HTMLElement | null>(null);
 const readmeScroll = ref<HTMLElement | null>(null);
+const projectStage = ref<HTMLElement | null>(null);
+const projectHeading = ref<HTMLElement | null>(null);
 const isReading = computed(() => route.meta.marsSurface === 'readme');
+const selectedProject = computed(() => MARS_PROJECTS.find(project => route.hash === `#${project.id}`) ?? MARS_PROJECTS[0]);
+const displayedProject = shallowRef(selectedProject.value);
+const projectRevealing = ref(false);
+const projectDirection = ref(1);
+const beamPulse = ref(0);
+let projectSweep: Animation | null = null;
+const tabRow = ref<HTMLElement | null>(null);
+const tabCursor = ref({ left: 0, width: 0 });
+let tabObserver: ResizeObserver | undefined;
+const readmePhase = ref<'closed' | 'opening' | 'open' | 'closing'>('closed');
+const readmeProgress = ref(0);
+const readmeBounds = shallowRef<DOMRectReadOnly | null>(null);
+const projectionQuery = window.matchMedia('(min-width: 921px) and (min-height: 521px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
+const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+const canProject = ref(projectionQuery.matches);
+const reducedMotion = ref(motionQuery.matches);
+const isProjected = computed(() => canProject.value && props.terminalQuad !== null);
+
+function progressBetween(progress: number, start: number, end: number): number {
+  return Math.min(1, Math.max(0, (progress - start) / (end - start)));
+}
+
+function easeInOut(progress: number): number {
+  return progress ** 2 * (3 - 2 * progress);
+}
+
+// Let the camera reach the terminal before the screen lights up. The same timeline runs backward on close.
+const cameraFocus = computed(() => isProjected.value ? easeInOut(progressBetween(readmeProgress.value, 0, 0.43)) : 0);
+const screenProgress = computed(() => isProjected.value ? progressBetween(readmeProgress.value, 0.48, 1) : readmeProgress.value);
+const easedScreen = computed(() => easeInOut(screenProgress.value));
+const beamOpacity = computed(() => {
+  const progress = screenProgress.value;
+  const brightness = 0.24 + 0.64 * (1 - easeInOut(progressBetween(progress, 0.67, 1)));
+  return brightness * progressBetween(progress, 0, 0.12);
+});
+const projection = computed(() => {
+  const source = props.terminalQuad;
+  const bounds = readmeBounds.value;
+  if (!isProjected.value || !source || !bounds || !bounds.width || !bounds.height) return null;
+  const quad = expandTerminalQuad(source, bounds, easedScreen.value);
+  return { source, quad, transform: terminalMatrix(quad, bounds) };
+});
+const terminalCorners = ['tl', 'tr', 'br', 'bl'] as const;
+const readmeStyle = computed(() => ({
+  '--project-accent': displayedProject.value?.accent ?? '#ffb88c',
+  '--project-scan-angle': projectDirection.value === 1 ? '90deg' : '270deg',
+  transform: projection.value?.transform ?? `scale(${0.97 + easedScreen.value * 0.03})`,
+  opacity: isProjected.value ? (projection.value ? progressBetween(screenProgress.value, 0, 0.13) : 0) : easedScreen.value,
+  '--scan-opacity': isProjected.value ? 1 - progressBetween(easedScreen.value, 0, 0.72) : 0,
+  '--scan-radius': `${105 * progressBetween(screenProgress.value, 0, 0.35)}%`,
+  '--content-opacity': readmePhase.value === 'closing' ? 0 :
+    isProjected.value ? progressBetween(screenProgress.value, 0.45, 0.83) : 1,
+}));
+let readmeFrame = 0;
 const lastTarget = ref<HTMLElement | null>(null);
 const hoveredStation = ref<MarsTargetId | null>(null);
 const focusedStation = ref<MarsTargetId | null>(null);
@@ -75,7 +134,8 @@ const locations = computed(() => places.map(place => ({
 })));
 
 const activeStation = computed<MarsTargetId | null>(() =>
-  isReading.value ? null : (hoveredStation.value ?? focusedStation.value),
+  isReading.value ? (readmePhase.value === 'closing' ? null : selectedProject.value?.id ?? null)
+    : (hoveredStation.value ?? focusedStation.value),
 );
 
 function clearHover(id: MarsTargetId) {
@@ -94,9 +154,51 @@ function splitStack(stack: string): string[] {
   return stack.split('·').map(item => item.trim()).filter(Boolean);
 }
 
-function closeReadme() {
+function returnToSurface() {
+  if (!isReading.value || readmePhase.value !== 'closing') return;
   if (router.options.history.state.back === MARS_SURFACE_PATH) router.back();
   else void router.replace(MARS_SURFACE_PATH);
+}
+
+function animateReadme(target: 0 | 1) {
+  cancelAnimationFrame(readmeFrame);
+  const opening = target === 1;
+  readmePhase.value = opening ? 'opening' : 'closing';
+  const from = readmeProgress.value;
+  const duration = (isProjected.value ? 680 : 180) * Math.abs(target - from);
+  const delay = !opening && isProjected.value && screenProgress.value > 0.45 ? 100 : 0;
+  let start: number | undefined;
+
+  function finish() {
+    readmeProgress.value = target;
+    if (opening) readmePhase.value = 'open';
+    else if (reducedMotion.value || !duration) returnToSurface();
+    else readmeFrame = requestAnimationFrame(returnToSurface);
+  }
+
+  function step(now: number) {
+    start ??= now;
+    const elapsed = now - start - delay;
+    if (elapsed >= duration || reducedMotion.value) {
+      finish();
+      return;
+    }
+    readmeProgress.value = from + (target - from) * Math.max(0, elapsed / duration);
+    readmeFrame = requestAnimationFrame(step);
+  }
+
+  if (reducedMotion.value || !duration) finish();
+  else readmeFrame = requestAnimationFrame(step);
+}
+
+function closeReadme() {
+  if (readmePhase.value !== 'closing') animateReadme(0);
+}
+
+function syncReadmeLayout() {
+  canProject.value = projectionQuery.matches;
+  reducedMotion.value = motionQuery.matches;
+  readmeBounds.value = readmeStage.value?.getBoundingClientRect() ?? null;
 }
 
 function handleEscape(event: KeyboardEvent) {
@@ -104,37 +206,110 @@ function handleEscape(event: KeyboardEvent) {
       !document.querySelector('dialog.star-map[open]')) closeReadme();
 }
 
-watch(isReading, (reading) => {
+watch(isReading, async (reading) => {
   if (reading) {
     hoveredStation.value = null;
     focusedStation.value = null;
-  }
-});
-
-watch(activeStation, (id) => emit('stationHover', id));
-
-watch(() => [isReading.value, route.hash] as const, async ([reading, hash], previous) => {
-  await nextTick();
-  if (!reading) {
-    if (previous?.[0]) lastTarget.value?.focus({ preventScroll: true });
+    await nextTick();
+    if (!isReading.value) return;
+    syncReadmeLayout();
+    if (readmePhase.value !== 'closing') animateReadme(1);
     return;
   }
 
-  const container = readmeScroll.value;
-  const project = MARS_PROJECTS.find(item => `#${item.id}` === hash);
-  const section = project ? document.getElementById(project.id) : null;
-  if (container && section) {
-    const top = section.getBoundingClientRect().top - container.getBoundingClientRect().top;
-    container.scrollTop += top - 18;
-    section.querySelector('h2')?.focus({ preventScroll: true });
-  } else {
-    if (container) container.scrollTop = 0;
-    readmeTitle.value?.focus({ preventScroll: true });
-  }
+  cancelAnimationFrame(readmeFrame);
+  readmePhase.value = 'closed';
+  readmeProgress.value = 0;
+  readmeBounds.value = null;
+  await nextTick();
+  lastTarget.value?.focus({ preventScroll: true });
 }, { immediate: true });
+
+watch(activeStation, (id) => emit('stationHover', id), { immediate: true });
+watch(cameraFocus, (progress) => emit('terminalFocus', progress));
+
+function cancelProjectSweep() {
+  projectSweep?.cancel();
+  projectSweep = null;
+}
+
+async function sweepProject(stage: HTMLElement, project: MarsProject) {
+  const current = getComputedStyle(stage);
+  const opacity = Number(current.opacity);
+  const transform = current.transform;
+  cancelProjectSweep();
+  const previousIndex = displayedProject.value ? MARS_PROJECTS.indexOf(displayedProject.value) : -1;
+  const direction = MARS_PROJECTS.indexOf(project) > previousIndex ? 1 : -1;
+  projectDirection.value = direction;
+  const outgoing = stage.animate([
+    { transform, opacity, '--mars-project-scan': '-7%', '--mars-project-signal': '0' },
+    { opacity: opacity * 0.85, '--mars-project-scan': '35%', '--mars-project-signal': '0.64', offset: 0.54 },
+    { transform: `translateX(${-18 * direction}px)`, opacity: 0, '--mars-project-scan': '108%', '--mars-project-signal': '0' },
+  ], { duration: Math.max(40, 130 * opacity), easing: 'ease-in', fill: 'forwards' });
+  projectSweep = outgoing;
+  await outgoing.finished.catch(() => undefined);
+  if (projectSweep !== outgoing) return;
+
+  projectRevealing.value = true;
+  displayedProject.value = project;
+  if (isProjected.value) beamPulse.value++;
+  const incoming = stage.animate([
+    { transform: `translateX(${22 * direction}px)`, opacity: 0.22 },
+    { transform: 'translateX(0)', opacity: 1 },
+  ], { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+  projectSweep = incoming;
+  outgoing.cancel();
+  await incoming.finished.catch(() => undefined);
+  if (projectSweep === incoming) projectSweep = null;
+}
+
+watch([readmePhase, selectedProject, reducedMotion], ([phase, project, reduce]) => {
+  const stage = projectStage.value;
+  if (phase !== 'open' || reduce || !stage?.animate) {
+    cancelProjectSweep();
+    projectRevealing.value = false;
+    beamPulse.value = 0;
+    if (phase !== 'closing') displayedProject.value = project;
+  } else if (project && project !== displayedProject.value) {
+    void sweepProject(stage, project);
+  } else if (projectSweep) {
+    cancelProjectSweep();
+  }
+}, { flush: 'post' });
+
+function positionTabCursor() {
+  const tab = tabRow.value?.querySelector<HTMLElement>('[aria-current]');
+  if (tab) tabCursor.value = { left: tab.offsetLeft, width: tab.offsetWidth };
+}
+
+watch(tabRow, (row) => {
+  tabObserver?.disconnect();
+  if (!row) {
+    tabCursor.value = { left: 0, width: 0 };
+    return;
+  }
+  positionTabCursor();
+  if (typeof ResizeObserver === 'undefined') return;
+  tabObserver ??= new ResizeObserver(positionTabCursor);
+  tabObserver.observe(row);
+  for (const tab of row.querySelectorAll('a')) tabObserver.observe(tab);
+}, { flush: 'post' });
+watch(displayedProject, positionTabCursor, { flush: 'post' });
+
+watch([readmePhase, () => displayedProject.value?.id], ([phase], [previousPhase]) => {
+  if (phase !== 'open') return;
+  if (readmeScroll.value) readmeScroll.value.scrollTop = 0;
+  if (previousPhase !== 'open') {
+    const heading = route.hash === `#${displayedProject.value?.id}` ? projectHeading.value : readmeTitle.value;
+    heading?.focus({ preventScroll: true });
+  }
+}, { flush: 'post' });
 
 onMounted(() => {
   window.addEventListener('keydown', handleEscape);
+  window.addEventListener('resize', syncReadmeLayout);
+  projectionQuery.addEventListener('change', syncReadmeLayout);
+  motionQuery.addEventListener('change', syncReadmeLayout);
   if (typeof ResizeObserver !== 'undefined') {
     panelObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -150,11 +325,18 @@ onMounted(() => {
   }
 });
 onBeforeUnmount(() => {
+  cancelAnimationFrame(readmeFrame);
+  cancelProjectSweep();
+  emit('terminalFocus', 0);
   panelObserver?.disconnect();
+  tabObserver?.disconnect();
   panelObserver = null;
   panelEls.clear();
   emit('stationHover', null);
   window.removeEventListener('keydown', handleEscape);
+  window.removeEventListener('resize', syncReadmeLayout);
+  projectionQuery.removeEventListener('change', syncReadmeLayout);
+  motionQuery.removeEventListener('change', syncReadmeLayout);
 });
 </script>
 
@@ -176,7 +358,7 @@ onBeforeUnmount(() => {
           :key="id"
           :to="to"
           class="outpost-target"
-          :class="[`target-${id}`, { 'is-active': activeStation === id }]"
+          :class="[`target-${id}`, { 'is-active': !isReading && activeStation === id }]"
           :data-target="id"
           :aria-label="equipment ? `${label} · ${equipment}` : label"
           :style="point ? { '--target-x': `${point.x}px`, '--target-y': `${point.y}px` } : undefined"
@@ -218,59 +400,150 @@ onBeforeUnmount(() => {
       </nav>
     </div>
 
-    <section v-if="isReading" class="outpost-readme" aria-labelledby="mars-readme-title">
-      <header class="readme-header">
-        <p class="readme-eyebrow">OUTPOST ARCHIVE · {{ projectCountLabel }} PROJECTS</p>
-        <h1 id="mars-readme-title" ref="readmeTitle" tabindex="-1">Project README</h1>
-        <button type="button" class="readme-close" @click="closeReadme">← Back to surface</button>
-        <nav aria-label="Projects" class="readme-index">
-          <RouterLink
-            v-for="project in MARS_PROJECTS"
-            :key="project.id"
-            :to="marsProjectPath(project.id)"
-            :aria-current="route.hash === `#${project.id}` ? 'location' : undefined"
+    <template v-if="isReading">
+      <svg v-if="projection" class="terminal-beams" aria-hidden="true" :style="{ '--terminal-beam-opacity': beamOpacity }">
+        <defs>
+          <linearGradient
+            v-for="corner in terminalCorners"
+            :key="corner"
+            :id="`terminal-beam-${corner}`"
+            gradientUnits="userSpaceOnUse"
+            :x1="projection.source[corner].x" :y1="projection.source[corner].y"
+            :x2="projection.quad[corner].x" :y2="projection.quad[corner].y"
           >
-            {{ project.name }}
-          </RouterLink>
-        </nav>
-      </header>
-      <div ref="readmeScroll" class="readme-scroll">
-        <p class="readme-intro">这里收录了我做的一些项目。选一个看看，也可以继续去 GitHub 读源码和文档。</p>
-        <article
-          v-for="project in MARS_PROJECTS"
-          :id="project.id"
-          :key="project.id"
-          class="readme-project"
-          :class="{ 'is-selected': route.hash === `#${project.id}` }"
+            <stop stop-color="#7ee8f2" />
+            <stop offset="1" :stop-color="corner.endsWith('l') ? '#a1f3f5' : '#ffb88c'" />
+          </linearGradient>
+        </defs>
+        <line
+          v-for="corner in terminalCorners"
+          :key="corner"
+          :data-corner="corner"
+          :x1="projection.source[corner].x" :y1="projection.source[corner].y"
+          :x2="projection.quad[corner].x" :y2="projection.quad[corner].y"
+          :stroke="`url(#terminal-beam-${corner})`"
+        />
+        <g v-if="beamPulse" :key="beamPulse">
+          <path
+            v-for="corner in terminalCorners"
+            :key="corner"
+            class="terminal-beam-pulse"
+            :d="`M ${projection.source[corner].x} ${projection.source[corner].y} L ${projection.quad[corner].x} ${projection.quad[corner].y}`"
+            :stroke="`url(#terminal-beam-${corner})`"
+            pathLength="1"
+          />
+        </g>
+      </svg>
+      <div ref="readmeStage" class="readme-stage">
+        <section
+          class="outpost-readme"
+          :class="{ 'is-projected': isProjected }"
+          :data-phase="readmePhase"
+          :style="readmeStyle"
+          :inert="readmePhase !== 'open'"
+          aria-labelledby="mars-readme-title"
         >
-          <div class="project-head">
-            <h2 tabindex="-1">{{ project.name }}</h2>
-            <span class="project-station">{{ project.station }}</span>
+          <div class="readme-scan" aria-hidden="true" />
+          <div class="readme-bezel" aria-hidden="true" />
+          <div v-if="beamPulse" :key="beamPulse" class="readme-refresh" aria-hidden="true" />
+          <div class="readme-content">
+            <header class="readme-header">
+              <p class="readme-eyebrow">TERMINAL UPLINK · JEZERO OUTPOST · {{ projectCountLabel }} PROJECTS</p>
+              <h1 id="mars-readme-title" ref="readmeTitle" tabindex="-1">Project README</h1>
+              <button type="button" class="readme-close" @click="closeReadme">
+                ← Return to surface <kbd aria-hidden="true">Esc</kbd>
+              </button>
+              <nav aria-label="Projects" class="readme-index">
+                <div ref="tabRow" class="readme-tabs">
+                  <RouterLink
+                    v-for="project in MARS_PROJECTS"
+                    :key="project.id"
+                    :to="marsProjectPath(project.id)"
+                    replace
+                    :aria-current="displayedProject?.id === project.id ? 'location' : undefined"
+                  >
+                    {{ project.name }}
+                  </RouterLink>
+                  <span
+                    v-show="tabCursor.width"
+                    class="readme-tab-cursor"
+                    :style="{ transform: `translateX(${tabCursor.left}px) scaleX(${tabCursor.width})` }"
+                    aria-hidden="true"
+                  />
+                </div>
+                <span v-if="displayedProject" class="readme-channel">{{ displayedProject.channel }}</span>
+              </nav>
+            </header>
+            <div ref="readmeScroll" class="readme-scroll">
+              <div ref="projectStage" class="project-stage">
+                <article
+                  v-if="displayedProject"
+                  :id="displayedProject.id"
+                  :key="displayedProject.id"
+                  class="readme-project"
+                  :class="{ 'is-revealing': projectRevealing }"
+                >
+                  <div class="project-detail">
+                    <header class="project-reveal">
+                      <p class="project-channel">{{ displayedProject.channel }}</p>
+                      <div class="project-head">
+                        <h2 ref="projectHeading" tabindex="-1">{{ displayedProject.name }}</h2>
+                        <span class="project-station">{{ displayedProject.station }}</span>
+                      </div>
+                    </header>
+                    <p class="project-summary project-reveal" style="--reveal-delay: 30ms">{{ displayedProject.summary }}</p>
+                    <section class="project-highlights project-reveal" style="--reveal-delay: 60ms">
+                      <h3>Architecture highlights</h3>
+                      <ul>
+                        <li v-for="point in displayedProject.points" :key="point">{{ point }}</li>
+                      </ul>
+                    </section>
+                    <ul class="project-stack" aria-label="Tech stack">
+                      <li
+                        v-for="(tech, index) in splitStack(displayedProject.stack)"
+                        :key="tech"
+                        class="stack-chip project-reveal"
+                        :style="{ '--reveal-delay': `${90 + index * 18}ms` }"
+                      >
+                        {{ tech }}
+                      </li>
+                    </ul>
+                    <a
+                      v-if="displayedProject.github"
+                      class="project-link project-reveal"
+                      style="--reveal-delay: 180ms"
+                      :href="displayedProject.github"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span>View on GitHub</span>
+                      <span class="project-link-arrow" aria-hidden="true">↗</span>
+                    </a>
+                  </div>
+                  <MarsProjectTopology :project="displayedProject" :animate="readmePhase === 'open' && !reducedMotion" />
+                </article>
+              </div>
+            </div>
           </div>
-          <p>{{ project.summary }}</p>
-          <ul class="project-stack" aria-label="Tech stack">
-            <li v-for="tech in splitStack(project.stack)" :key="tech" class="stack-chip">
-              {{ tech }}
-            </li>
-          </ul>
-          <p class="project-highlight">{{ project.highlight }}</p>
-          <a
-            v-if="project.github"
-            class="project-link"
-            :href="project.github"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <span>View on GitHub</span>
-            <span class="project-link-arrow" aria-hidden="true">↗</span>
-          </a>
-        </article>
+        </section>
       </div>
-    </section>
+    </template>
   </div>
 </template>
 
 <style scoped>
+@property --mars-project-scan {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: -7%;
+}
+
+@property --mars-project-signal {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
 .mars-surface {
   position: fixed;
   inset: 0;
@@ -656,71 +929,142 @@ onBeforeUnmount(() => {
   }
 }
 
-/* Museum-grade optical frosted glass README drawer */
+.readme-stage {
+  position: absolute;
+  inset: max(80px, 12svh) 10vw max(24px, 14svh);
+}
+
+.terminal-beams {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  stroke-width: 1px;
+  mix-blend-mode: screen;
+  filter: drop-shadow(0 0 3px rgb(126 232 242 / 0.62));
+}
+
+.terminal-beams > line { opacity: var(--terminal-beam-opacity); }
+
+.terminal-beam-pulse {
+  fill: none;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-dasharray: 0.16 1.2;
+  animation: terminal-beam-pulse 420ms cubic-bezier(0.3, 0.7, 0.45, 1) both;
+}
+
+@keyframes terminal-beam-pulse {
+  0% { stroke-dashoffset: 0.17; opacity: 0; }
+  18% { opacity: 1; }
+  74% { opacity: 0.9; }
+  100% { stroke-dashoffset: -1.01; opacity: 0; }
+}
+
 .outpost-readme {
   position: absolute;
   z-index: 3;
-  top: clamp(68px, 10.5svh, 108px);
-  right: var(--gutter);
-  bottom: clamp(18px, 4svh, 40px);
-  display: flex;
-  flex-direction: column;
-  width: min(564px, 50vw);
-  border: 1px solid rgba(255, 208, 178, 0.24);
-  border-radius: 22px;
+  inset: 0;
+  border-radius: 5px;
   background:
-    radial-gradient(240px 44px at 14% 0%, rgba(255, 218, 190, 0.16), transparent 72%),
-    radial-gradient(ellipse 75% 42% at 100% 0%, rgba(255, 172, 134, 0.1), transparent 64%),
-    linear-gradient(
-      160deg,
-      rgba(24, 16, 26, 0.78) 0%,
-      rgba(20, 14, 21, 0.72) 52%,
-      rgba(31, 18, 21, 0.8) 100%
-    );
-  -webkit-backdrop-filter: blur(22px) saturate(1.18);
-  backdrop-filter: blur(22px) saturate(1.18);
+    linear-gradient(122deg, transparent 58%, rgb(197 235 255 / 0.053) 58.1%, transparent 79%),
+    linear-gradient(170deg, rgb(11 18 30 / 0.93), rgb(14 24 36 / 0.88));
   box-shadow:
-    0 28px 92px rgba(7, 4, 10, 0.68),
-    0 0 1px rgba(255, 220, 196, 0.3),
-    inset 0 1px 0 rgba(255, 224, 202, 0.24),
-    inset 0 -1px 0 rgba(255, 190, 158, 0.08);
+    0 24px 64px rgb(4 9 15 / 0.46),
+    inset 0 0 0 1px rgb(199 226 233 / 0.37),
+    inset 0 0 22px rgb(109 208 232 / 0.08);
   overflow: hidden;
   isolation: isolate;
+  transform-origin: center;
+}
+
+.outpost-readme.is-projected {
+  transform-origin: 0 0;
+  background:
+    linear-gradient(120deg, transparent 60%, rgb(197 235 255 / 0.06) 60.1%, transparent 79%),
+    linear-gradient(170deg, rgb(10 19 31 / 0.72), rgb(10 20 31 / 0.42) 48%, rgb(11 19 30 / 0.40));
+  -webkit-backdrop-filter: blur(5px) saturate(1.08);
+  backdrop-filter: blur(5px) saturate(1.08);
+}
+
+.outpost-readme[data-phase='open'] {
   pointer-events: auto;
-  animation: readme-arrival 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.outpost-readme::before {
-  content: '';
-  position: absolute;
-  inset: 0 24px auto;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 226, 204, 0.54) 24%,
-    rgba(255, 240, 228, 0.72) 50%,
-    rgba(255, 214, 184, 0.42) 78%,
-    transparent 100%
-  );
-  pointer-events: none;
-  z-index: 2;
-}
-
-.outpost-readme::after {
-  content: '';
+.readme-scan {
   position: absolute;
   inset: 0;
-  border-radius: inherit;
+  background:
+    repeating-linear-gradient(0deg, transparent 0 7px, rgb(126 232 242 / 0.12) 7px 8px),
+    radial-gradient(ellipse at center, #123440, #06121e 76%);
+  opacity: var(--scan-opacity);
+  clip-path: ellipse(var(--scan-radius) var(--scan-radius) at center);
   pointer-events: none;
-  opacity: 0.03;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
-@keyframes readme-arrival {
-  from { opacity: 0; transform: translateX(18px); }
-  to { opacity: 1; transform: translateX(0); }
+.readme-bezel,
+.readme-bezel::after {
+  --left-glow: linear-gradient(#7ee8f2, #7ee8f2);
+  --right-glow: linear-gradient(#ffb88c, #ffb88c);
+  --corner-length: 26px;
+  --corner-stroke: 1.5px;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background:
+    var(--left-glow) left top / var(--corner-length) var(--corner-stroke),
+    var(--left-glow) left top / var(--corner-stroke) var(--corner-length),
+    var(--left-glow) left bottom / var(--corner-length) var(--corner-stroke),
+    var(--left-glow) left bottom / var(--corner-stroke) var(--corner-length),
+    var(--right-glow) right top / var(--corner-length) var(--corner-stroke),
+    var(--right-glow) right top / var(--corner-stroke) var(--corner-length),
+    var(--right-glow) right bottom / var(--corner-length) var(--corner-stroke),
+    var(--right-glow) right bottom / var(--corner-stroke) var(--corner-length);
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+.readme-refresh {
+  position: absolute;
+  z-index: 3;
+  inset: 0 auto auto 0;
+  width: 45%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--project-accent), #ebffff 73%, transparent);
+  filter: drop-shadow(0 0 5px var(--project-accent));
+  pointer-events: none;
+  animation: readme-refresh 420ms ease-out both;
+}
+
+@keyframes readme-refresh {
+  from { transform: translateX(-100%); opacity: 0; }
+  26% { opacity: 1; }
+  to { transform: translateX(225%); opacity: 0; }
+}
+
+.readme-bezel::after {
+  content: '';
+  --corner-length: 13px;
+  --corner-stroke: 1px;
+  inset: 7px;
+  border: 1px solid rgb(187 221 235 / 0.12);
+  border-radius: 5px;
+  opacity: 0.65;
+}
+
+.readme-content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  opacity: var(--content-opacity);
+}
+
+.outpost-readme[data-phase='closing'] .readme-content {
+  transition: opacity 90ms ease-out;
 }
 
 .readme-header {
@@ -764,7 +1108,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding: 7px 14px;
   border: 1px solid rgba(255, 211, 185, 0.28);
-  border-radius: 999px;
+  border-radius: 6px;
   background: rgba(255, 211, 185, 0.07);
   color: #ffd8c2;
   font: 500 13px/1.2 var(--font-ui);
@@ -776,6 +1120,13 @@ onBeforeUnmount(() => {
     background-color 180ms ease,
     color 180ms ease,
     box-shadow 200ms ease;
+}
+
+.readme-close kbd {
+  padding: 2px 4px;
+  border: 1px solid rgb(255 211 185 / 0.2);
+  border-radius: 3px;
+  font: 10px/1 var(--mono);
 }
 
 .readme-close:hover {
@@ -791,17 +1142,58 @@ onBeforeUnmount(() => {
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 12px;
   margin-top: 6px;
 }
 
-.readme-index a {
+.readme-tabs {
+  position: relative;
+  display: flex;
+  gap: clamp(2px, 0.7vw, 9px);
+  max-width: 100%;
+}
+
+.readme-tab-cursor {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 1.5px;
+  transform-origin: left center;
+  background: var(--project-accent);
+  box-shadow: 0 0 6px var(--project-accent);
+  transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
+  pointer-events: none;
+}
+
+.readme-channel {
   display: inline-flex;
   align-items: center;
-  padding: 5px 12px;
-  border: 1px solid rgba(255, 211, 185, 0.16);
-  border-radius: 999px;
-  background: rgba(255, 211, 185, 0.045);
+  gap: 7px;
+  padding: 4px 7px;
+  border: 1px solid rgb(170 216 225 / 0.2);
+  border-radius: 4px;
+  color: var(--project-accent);
+  font: 10px/1.25 var(--mono);
+  letter-spacing: 0.03em;
+}
+
+.readme-channel::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 5px currentColor;
+}
+
+.readme-tabs a {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 10px;
+  border: 0;
   color: rgba(247, 218, 203, 0.84);
   font: 500 13px/1.25 var(--font-ui);
   letter-spacing: 0.015em;
@@ -813,19 +1205,14 @@ onBeforeUnmount(() => {
     box-shadow 200ms ease;
 }
 
-.readme-index a:hover {
-  border-color: rgba(255, 211, 185, 0.44);
+.readme-tabs a:hover {
   background: rgba(255, 211, 185, 0.11);
   color: #fff;
 }
 
-.readme-index a[aria-current="location"] {
-  border-color: rgba(255, 196, 167, 0.68);
-  background: rgba(255, 184, 146, 0.16);
+.readme-tabs a[aria-current="location"] {
+  background: rgba(255, 184, 146, 0.09);
   color: #fff6f0;
-  box-shadow:
-    0 0 16px rgba(255, 176, 134, 0.24),
-    inset 0 1px 0 rgba(255, 232, 216, 0.24);
 }
 
 .readme-scroll {
@@ -836,6 +1223,10 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px 26px 28px;
+}
+
+.outpost-readme.is-projected .readme-scroll {
+  background: linear-gradient(90deg, rgb(8 16 26 / 0.72), rgb(8 16 26 / 0.48) 43%, transparent 88%);
 }
 
 @supports not selector(::-webkit-scrollbar) {
@@ -868,63 +1259,68 @@ onBeforeUnmount(() => {
   height: 0;
 }
 
-.readme-intro {
-  margin: 14px 0 16px;
-  color: rgba(238, 219, 212, 0.86);
-  font: 15px/1.68 var(--font-article);
+.project-stage {
+  position: relative;
+  margin-top: 12px;
+}
+
+.project-stage::before,
+.project-stage::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--mars-project-signal);
+}
+
+.project-stage::before {
+  background: repeating-linear-gradient(0deg, transparent 0 4px, rgb(142 238 254 / 0.24) 4px 5px);
+  mask-image: linear-gradient(var(--project-scan-angle),
+    transparent calc(var(--mars-project-scan) - 25%),
+    rgb(0 0 0 / 0.8) calc(var(--mars-project-scan) - 3%),
+    transparent var(--mars-project-scan));
+}
+
+.project-stage::after {
+  background: linear-gradient(var(--project-scan-angle),
+    transparent calc(var(--mars-project-scan) - 24%),
+    rgb(92 223 250 / 0.16) calc(var(--mars-project-scan) - 3%),
+    rgb(139 242 255 / 0.34) calc(var(--mars-project-scan) - 2px),
+    #b5fffa var(--mars-project-scan),
+    transparent calc(var(--mars-project-scan) + 2px));
+  mask-image: linear-gradient(180deg, transparent, #000 15% 82%, transparent);
+  filter: drop-shadow(0 0 6px rgb(110 246 255 / 0.75));
 }
 
 .readme-project {
-  position: relative;
-  margin-top: 12px;
-  padding: 18px 18px 18px 20px;
-  border: 1px solid rgba(255, 215, 190, 0.12);
-  border-radius: 14px;
-  background: rgba(255, 216, 192, 0.025);
-  transition: border-color 220ms ease, background-color 220ms ease, box-shadow 220ms ease;
+  display: grid;
+  grid-template-columns: minmax(0, 52fr) minmax(0, 48fr);
+  gap: clamp(16px, 2.2vw, 30px);
+  padding-block: 8px 12px;
 }
 
-.readme-project.is-selected {
-  border-color: rgba(255, 200, 170, 0.3);
-  background: linear-gradient(
-    135deg,
-    rgba(255, 186, 148, 0.11) 0%,
-    rgba(255, 166, 126, 0.04) 64%,
-    rgba(255, 188, 152, 0.06) 100%
-  );
-  box-shadow:
-    0 12px 32px rgba(9, 4, 12, 0.28),
-    inset 0 1px 0 rgba(255, 228, 210, 0.14);
-}
+.project-detail { min-width: 0; }
 
-.readme-project.is-selected::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 14px;
-  bottom: 14px;
-  width: 2px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 218, 190, 0.96), rgba(255, 162, 122, 0.72));
-  box-shadow: 0 0 12px rgba(255, 178, 138, 0.7);
+.project-detail .project-channel {
+  margin: 0 0 4px;
+  color: var(--project-accent);
+  font: 10px/1.4 var(--mono);
+  letter-spacing: 0.095em;
 }
 
 .project-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
+  gap: 5px 16px;
 }
 
 .readme-project h2 {
   margin: 0;
-  color: #fff4ee;
-  font: 500 30px/1.12 var(--font-display);
-}
-
-.readme-project.is-selected h2 {
-  color: #ffc8ab;
+  color: var(--project-accent);
+  font: 500 clamp(26px, 2.9vw, 37px)/1.12 var(--font-display);
+  overflow-wrap: anywhere;
 }
 
 .project-station {
@@ -936,10 +1332,59 @@ onBeforeUnmount(() => {
   margin: 10px 0 0;
   color: #ebdad4;
   font: 15.5px/1.66 var(--font-article);
+  text-shadow: 0 1px 4px rgb(0 7 14 / 0.82);
 }
 
-.project-highlight {
-  color: rgba(236, 218, 212, 0.88);
+.project-highlights {
+  margin-top: 15px;
+  padding: 11px 12px 11px 14px;
+  border: 1px solid rgb(126 232 242 / 0.19);
+  border-left-color: #74cdda;
+  border-radius: 4px;
+  background: linear-gradient(110deg, rgb(25 60 73 / 0.49), rgb(14 32 45 / 0.45));
+}
+
+.project-highlights h3 {
+  margin: 0 0 7px;
+  color: #9edbe5;
+  font: 11px/1.4 var(--mono);
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+}
+
+.project-highlights ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: #e4ecec;
+  font: 13px/1.55 var(--font-article);
+}
+
+.project-highlights li {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr);
+  gap: 7px;
+}
+
+.project-highlights li::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  margin-top: 0.62em;
+  transform: rotate(45deg);
+  background: #8ce6ef;
+  box-shadow: 0 0 4px #6ebfc8;
+}
+
+.is-revealing .project-reveal {
+  animation: reveal-project-field 145ms ease-out var(--reveal-delay, 0ms) both;
+}
+
+@keyframes reveal-project-field {
+  from { transform: translateY(5px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
 }
 
 .project-stack {
@@ -953,18 +1398,12 @@ onBeforeUnmount(() => {
 
 .stack-chip {
   padding: 3px 9px;
-  border: 1px solid rgba(255, 206, 178, 0.2);
+  border: 1px solid rgba(255, 206, 178, 0.32);
   border-radius: 999px;
-  background: rgba(255, 200, 168, 0.075);
-  color: #f3c6ac;
-  font: 11.5px/1.35 var(--mono);
-  letter-spacing: 0.03em;
-}
-
-.readme-project.is-selected .stack-chip {
-  border-color: rgba(255, 206, 178, 0.32);
   background: rgba(255, 196, 162, 0.11);
   color: #ffd8c2;
+  font: 11.5px/1.35 var(--mono);
+  letter-spacing: 0.03em;
 }
 
 .project-link {
@@ -1014,10 +1453,13 @@ onBeforeUnmount(() => {
     top: clamp(62px, 9.5svh, 92px);
   }
 
-  .outpost-readme {
-    right: clamp(14px, 4vw, var(--gutter));
-    width: min(540px, calc(100% - clamp(14px, 4vw, var(--gutter)) * 2));
+  .readme-stage {
+    inset: 72px clamp(14px, 4vw, 32px) max(14px, 4svh);
   }
+}
+
+@media (max-width: 920px) {
+  .readme-project { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 920px), (max-height: 520px), (hover: none), (pointer: coarse) {
@@ -1097,10 +1539,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 480px) {
-  .outpost-readme {
-    border-radius: 18px;
-  }
-
   .readme-header,
   .readme-scroll {
     padding-inline: 16px;
@@ -1127,9 +1565,7 @@ onBeforeUnmount(() => {
     font-size: 12px;
   }
 
-  .readme-project {
-    padding: 14px 14px 14px 16px;
-  }
+  .readme-close kbd { display: none; }
 
   .readme-project h2 {
     font-size: 25px;
@@ -1145,9 +1581,14 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .outpost-title,
   .outpost-stations,
-  .outpost-readme {
+  .is-revealing .project-reveal,
+  .readme-refresh,
+  .terminal-beam-pulse {
     animation: none;
   }
+
+  .readme-refresh,
+  .terminal-beam-pulse { display: none; }
 
   .target-hud,
   .target-hud::before,
@@ -1158,12 +1599,16 @@ onBeforeUnmount(() => {
   .target-frame,
   .target-caption,
   .target-return-icon,
+  .outpost-readme[data-phase='closing'] .readme-content,
   .readme-close,
-  .readme-index a,
-  .readme-project,
+  .readme-tabs a,
+  .readme-tab-cursor,
   .project-link,
   .project-link-arrow,
-  .outpost-target {
+  .outpost-target,
+  .outpost-target.is-active .target-hud::before,
+  .outpost-target.is-active .target-hud::after,
+  .outpost-target.is-active :is(.target-frame, .target-panel-reveal, .trace-line, .trace-end-dot) {
     transition: none;
   }
 }

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { WorldKey } from '@/config/worlds';
 import type { MarsTargetId } from '@/data/marsProjects';
 import type { HudBearing, HudLockedPlanet } from '@/composables/useHud';
-import { MarsOutpostScene, type MarsTargetPoint } from './MarsOutpostScene';
+import { MarsOutpostScene, type MarsTargetPoint, type MarsTerminalQuad } from './MarsOutpostScene';
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
   MOON_FRAGMENT_SHADER,
@@ -61,6 +61,7 @@ export interface SolarEngineCallbacks {
   onUranusSatellites?: (points: ScreenPoint[]) => void;
   onUranusTimeline?: (points: TimelinePoint[]) => void;
   onMarsTargets?: (points: MarsTargetPoint[]) => void;
+  onMarsTerminalQuad?: (quad: MarsTerminalQuad) => void;
   onMarsPhase?: (phase: MarsSurfacePhase, surfaceVisible: boolean, dust: number) => void;
 }
 
@@ -271,7 +272,7 @@ export class SolarEngine {
   private marsHoveredStation: MarsTargetId | null = null;
   private marsPointerX = 0;
   private marsPointerY = 0;
-  private marsReading = false;
+  private marsTerminalFocus = 0;
   private readonly marsApproachPosition = new THREE.Vector3();
   private readonly marsApproachTarget = new THREE.Vector3();
   private scene = new THREE.Scene();
@@ -1223,7 +1224,7 @@ export class SolarEngine {
       const outpost = new MarsOutpostScene();
       outpost.setHoveredStation(this.marsHoveredStation);
       outpost.setPointer(this.marsPointerX, this.marsPointerY);
-      outpost.setReading(this.marsReading);
+      outpost.setTerminalFocus(this.marsTerminalFocus);
       this.marsOutpost = outpost;
 
       await afterPaint();
@@ -1271,9 +1272,9 @@ export class SolarEngine {
     this.marsOutpost?.setPointer(this.marsPointerX, this.marsPointerY);
   }
 
-  setMarsReading(reading: boolean): void {
-    this.marsReading = reading;
-    this.marsOutpost?.setReading(reading);
+  setMarsTerminalFocus(progress: number): void {
+    this.marsTerminalFocus = progress;
+    this.marsOutpost?.setTerminalFocus(progress);
     if (this.motionQuery.matches && this.marsSurfaceProgress >= 0.5) this.render(0);
   }
 
@@ -1519,8 +1520,11 @@ export class SolarEngine {
       if (!this.marsOutpostReady && !this.marsOutpostPreparing) void this.prepareMarsOutpost(this.renderer);
       if (this.marsOutpostReady && this.updateMarsSurface(dt) && this.marsOutpost) {
         const descent = smootherstep(this.marsSurfaceProgress, 0.5, 1);
-        const points = this.marsOutpost.render(this.renderer, descent, dt, this.motionQuery.matches);
-        if (points) this.callbacks.onMarsTargets?.(points);
+        const projection = this.marsOutpost.render(this.renderer, descent, dt, this.motionQuery.matches);
+        if (projection) {
+          this.callbacks.onMarsTargets?.(projection.targets);
+          this.callbacks.onMarsTerminalQuad?.(projection.terminalQuad);
+        }
         return;
       }
     }

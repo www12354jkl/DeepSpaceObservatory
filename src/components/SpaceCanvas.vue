@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { CometField, type CometKind } from '@/scene/CometField';
 import { SolarEngine, type MarsSurfacePhase, type ScreenPoint, type TimelinePoint } from '@/scene/SolarEngine';
-import type { MarsTargetPoint } from '@/scene/MarsOutpostScene';
+import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { WorldKey } from '@/config/worlds';
 import { MARS_SURFACE_PATH, type MarsTargetId } from '@/data/marsProjects';
 import { useFlight } from '@/composables/useFlight';
@@ -16,10 +16,11 @@ import { profile } from '@/data/profile';
 const props = defineProps<{
   marsSurface: boolean;
   marsHoveredStation: MarsTargetId | null;
-  marsReading: boolean;
+  marsTerminalFocus: number;
 }>();
 const emit = defineEmits<{
   marsTargets: [points: MarsTargetPoint[]];
+  marsTerminalQuad: [quad: MarsTerminalQuad];
   marsPhase: [phase: MarsSurfacePhase];
 }>();
 const router = useRouter();
@@ -583,6 +584,7 @@ onMounted(() => {
     },
     onUranusTimeline: (points) => { timelinePoints.value = points; },
     onMarsTargets: (points) => emit('marsTargets', points),
+    onMarsTerminalQuad: (quad) => emit('marsTerminalQuad', quad),
     onMarsPhase: (phase, surface, dust) => {
       marsSkyVisible.value = surface;
       if (marsDustRef.value) marsDustRef.value.style.opacity = dust.toFixed(3);
@@ -610,7 +612,7 @@ onMounted(() => {
   engine.setUranusMilestone(selectedMilestone.value);
   engine.setDetailMode(isDetailView.value, true);
   engine.setMarsHoveredStation(props.marsHoveredStation);
-  engine.setMarsReading(props.marsReading);
+  engine.setMarsTerminalFocus(props.marsTerminalFocus);
   void engine.mount(planetCanvasRef.value, currentWorld.value);
   window.addEventListener('resize', handleResize);
   window.addEventListener('pointerdown', handlePointerDown);
@@ -654,7 +656,7 @@ watch(() => props.marsSurface, (surface) => {
 });
 
 watch(() => props.marsHoveredStation, (id) => engine?.setMarsHoveredStation(id));
-watch(() => props.marsReading, (reading) => engine?.setMarsReading(reading));
+watch(() => props.marsTerminalFocus, (progress) => engine?.setMarsTerminalFocus(progress));
 
 watch(selectedMilestone, (index) => engine?.setUranusMilestone(index));
 

@@ -1,10 +1,20 @@
 import * as THREE from 'three';
 import type { MarsTargetId } from '@/data/marsProjects';
 
-export interface MarsTargetPoint {
-  id: MarsTargetId;
+interface ScreenPoint {
   x: number;
   y: number;
+}
+
+export interface MarsTargetPoint extends ScreenPoint {
+  id: MarsTargetId;
+}
+
+export interface MarsTerminalQuad {
+  tl: ScreenPoint;
+  tr: ScreenPoint;
+  br: ScreenPoint;
+  bl: ScreenPoint;
 }
 
 const WIND_VEILS = [
@@ -55,6 +65,8 @@ export class MarsOutpostScene {
   private readonly camera = new THREE.PerspectiveCamera(40, 1, 0.2, 190);
   private readonly anchors = new Map<MarsTargetId, THREE.Vector3>();
   private readonly projection = new THREE.Vector3();
+  private readonly terminalCorners: Record<keyof MarsTerminalQuad, THREE.Vector3>;
+  private readonly terminalCenter: THREE.Vector3;
   private readonly nextCamPos = new THREE.Vector3();
   private readonly nextLookAt = new THREE.Vector3();
   private readonly lastCamPos = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
@@ -79,9 +91,13 @@ export class MarsOutpostScene {
 
   private readonly dishAzimuth = new THREE.Group();
   private readonly relayLights: THREE.MeshStandardMaterial[] = [];
+  private readonly terminalLineMat: THREE.MeshStandardMaterial;
+  private readonly terminalLineColor: THREE.Color;
   private readonly terminalScanMat: THREE.MeshStandardMaterial;
+  private readonly terminalScanColor: THREE.Color;
   private readonly terminalScanMesh: THREE.Mesh;
   private readonly labBars: THREE.MeshStandardMaterial[] = [];
+  private readonly labBeaconMat: THREE.MeshStandardMaterial;
   private readonly shuttleThrusterMat: THREE.MeshStandardMaterial;
   private readonly signalRings: SignalPulseRing[] = [];
   private readonly glowAccents: GlowAccent[] = [];
@@ -97,6 +113,7 @@ export class MarsOutpostScene {
   private windTime = 0;
   private dishTime = 0;
   private signalTime = 0;
+  private relayTime = 0;
   private touchdownTime = 0;
 
   private hoveredStation: MarsTargetId | null = null;
@@ -111,8 +128,7 @@ export class MarsOutpostScene {
   private targetPointerY = 0;
   private smoothPointerX = 0;
   private smoothPointerY = 0;
-  private reading = false;
-  private smoothReading = 0;
+  private terminalFocus = 0;
 
   private lastFov = -1;
   private width = 0;
@@ -230,15 +246,26 @@ export class MarsOutpostScene {
       this.box(consoleGroup, titanium, [0.055, 0.56, 0.26], [side * 0.775, 0.09, 0.06]);
     }
     this.box(consoleGroup, glass, [1.26, 0.46, 0.022], [0, 0.02, 0.105], false);
-    this.box(consoleGroup, cyan, [0.64, 0.024, 0.02], [-0.18, 0.13, 0.12], false);
-    this.box(consoleGroup, cyan, [0.46, 0.018, 0.02], [-0.27, 0.055, 0.12], false);
-    this.box(consoleGroup, cyan, [0.54, 0.018, 0.02], [-0.23, -0.02, 0.12], false);
+    // Front face of the glass in the tilted console's local coordinate system.
+    this.terminalCorners = {
+      tl: consoleGroup.localToWorld(new THREE.Vector3(-0.63, 0.25, 0.116)),
+      tr: consoleGroup.localToWorld(new THREE.Vector3(0.63, 0.25, 0.116)),
+      br: consoleGroup.localToWorld(new THREE.Vector3(0.63, -0.21, 0.116)),
+      bl: consoleGroup.localToWorld(new THREE.Vector3(-0.63, -0.21, 0.116)),
+    };
+    this.terminalCenter = consoleGroup.localToWorld(new THREE.Vector3(0, 0.02, 0.116));
+    this.terminalLineMat = this.trackMaterial(cyan.clone());
+    this.terminalLineColor = cyan.color.clone();
+    this.box(consoleGroup, this.terminalLineMat, [0.64, 0.024, 0.02], [-0.18, 0.13, 0.12], false);
+    this.box(consoleGroup, this.terminalLineMat, [0.46, 0.018, 0.02], [-0.27, 0.055, 0.12], false);
+    this.box(consoleGroup, this.terminalLineMat, [0.54, 0.018, 0.02], [-0.23, -0.02, 0.12], false);
     this.terminalScanMat = this.standardMaterial('#4295a2', {
       roughness: 0.2,
       metalness: 0.1,
       emissive: '#7cf0ff',
       emissiveIntensity: 1.5,
     });
+    this.terminalScanColor = this.terminalScanMat.color.clone();
     this.terminalScanMesh = this.box(
       consoleGroup,
       this.terminalScanMat,
@@ -395,7 +422,9 @@ export class MarsOutpostScene {
       [-0.54, 1.95, -0.06],
     );
     this.mesh(lab, new THREE.CylinderGeometry(0.02, 0.032, 0.38, 8), titanium, [0.76, 2.08, -0.26]);
-    this.mesh(lab, new THREE.SphereGeometry(0.042, 8, 6), cyan, [0.76, 2.28, -0.26], false);
+    this.labBeaconMat = this.trackMaterial(cyan.clone());
+    this.mesh(lab, new THREE.SphereGeometry(0.042, 8, 6), this.labBeaconMat, [0.76, 2.28, -0.26], false);
+    this.addGlowAccent(lab, [0.76, 2.28, -0.26], '#7ee8f2', 0.14, 0.35, 0.36, 0.27, 0.02, 1.8, 0.5, 'complianceagent');
     // Recessed analytical viewport window + 3 glowing cyan bars + spill glow
     this.box(lab, frame, [1.62, 0.84, 0.06], [-0.34, 1.06, 0.65]);
     this.box(lab, titanium, [1.66, 0.055, 0.16], [-0.34, 1.49, 0.7]);
@@ -590,8 +619,8 @@ export class MarsOutpostScene {
     this.targetPointerY = THREE.MathUtils.clamp(ny, -0.5, 0.5);
   }
 
-  setReading(reading: boolean): void {
-    this.reading = reading;
+  setTerminalFocus(progress: number): void {
+    this.terminalFocus = progress;
   }
 
   prepareEnvironment(renderer: THREE.WebGLRenderer): void {
@@ -928,15 +957,20 @@ export class MarsOutpostScene {
 
     // Terminal subtle scan bar animation
     const terminalHover = this.hoverWeights.terminal;
+    const terminalOutput = 1 - 0.95 * THREE.MathUtils.smoothstep(this.terminalFocus, 0.55, 1);
     const scanSweep = reducedMotion ? 0 : Math.sin(this.windTime * 2.2) * 0.16;
     this.terminalScanMesh.position.x = -0.24 + scanSweep;
+    this.terminalLineMat.color.copy(this.terminalLineColor).multiplyScalar(terminalOutput);
+    this.terminalLineMat.emissiveIntensity = 1.24 * terminalOutput;
+    this.terminalScanMat.color.copy(this.terminalScanColor).multiplyScalar(terminalOutput);
     this.terminalScanMat.emissiveIntensity =
-      (reducedMotion ? 1.3 : 1.15 + 0.35 * Math.sin(this.windTime * 3.1)) + terminalHover * 0.65;
+      ((reducedMotion ? 1.3 : 1.15 + 0.35 * Math.sin(this.windTime * 3.1)) + terminalHover * 0.65) * terminalOutput;
 
     // OneGate sequentially pulsing amber bars
     const relayHover = this.hoverWeights.onegate;
+    this.relayTime += step * (1 + relayHover * 1.7);
     this.relayLights.forEach((light, index) => {
-      const pulse = (this.windTime + 4.78 - index * 0.26) % 5;
+      const pulse = (this.relayTime + 4.78 - index * 0.26) % 5;
       const base = reducedMotion
         ? 0.62
         : 0.5 + 0.95 * Math.max(0, 1 - Math.abs(pulse - 0.28) / 0.26);
@@ -945,6 +979,7 @@ export class MarsOutpostScene {
 
     // ComplianceAgent subtle analytical readout pulse
     const labHover = this.hoverWeights.complianceagent;
+    this.labBeaconMat.emissiveIntensity = 1.24 + labHover * 1.3;
     this.labBars.forEach((bar, index) => {
       const wave = reducedMotion ? 0 : Math.sin(this.windTime * 1.9 - index * 1.1) * 0.18;
       bar.emissiveIntensity = 1.12 + wave + labHover * 0.55;
@@ -961,7 +996,7 @@ export class MarsOutpostScene {
       const pulse = reducedMotion ? 0 : Math.sin(this.windTime * accent.pulseSpeed + accent.phase) * accent.pulseAmp;
       const opacity = THREE.MathUtils.clamp(accent.baseOpacity + pulse + hover * accent.hoverBoost, 0, 0.95);
       const scale = accent.baseScale + hover * accent.hoverScale + pulse * 0.35;
-      accent.sprite.material.opacity = opacity;
+      accent.sprite.material.opacity = opacity * (accent.station === 'terminal' ? terminalOutput : 1);
       accent.sprite.scale.set(scale, scale, 1);
     }
 
@@ -1281,7 +1316,8 @@ export class MarsOutpostScene {
     }
   }
 
-  render(renderer: THREE.WebGLRenderer, descent: number, dt: number, reducedMotion: boolean): MarsTargetPoint[] | undefined {
+  render(renderer: THREE.WebGLRenderer, descent: number, dt: number, reducedMotion: boolean):
+    { targets: MarsTargetPoint[]; terminalQuad: MarsTerminalQuad } | undefined {
     const width = renderer.domElement.clientWidth;
     const height = renderer.domElement.clientHeight;
     if (!width || !height) return;
@@ -1290,37 +1326,35 @@ export class MarsOutpostScene {
     const landedWeight = descent > 0.01 ? descent : 0;
     const desiredPtrX = reducedMotion ? 0 : -this.targetPointerX * 0.88 * landedWeight;
     const desiredPtrY = reducedMotion ? 0 : this.targetPointerY * 0.32 * landedWeight;
-    const desiredReading = this.reading && width > 920 ? 1 : 0;
 
     if (reducedMotion || dt <= 0) {
       this.smoothPointerX = desiredPtrX;
       this.smoothPointerY = desiredPtrY;
-      this.smoothReading = desiredReading;
     } else {
       const ptrK = 1 - Math.exp(-dt * 6.5);
-      const readK = 1 - Math.exp(-dt * 5.5);
       this.smoothPointerX += (desiredPtrX - this.smoothPointerX) * ptrK;
       this.smoothPointerY += (desiredPtrY - this.smoothPointerY) * ptrK;
-      this.smoothReading += (desiredReading - this.smoothReading) * readK;
       if (Math.abs(desiredPtrX - this.smoothPointerX) < 1e-4) this.smoothPointerX = desiredPtrX;
       if (Math.abs(desiredPtrY - this.smoothPointerY) < 1e-4) this.smoothPointerY = desiredPtrY;
-      if (Math.abs(desiredReading - this.smoothReading) < 1e-4) this.smoothReading = desiredReading;
     }
 
     const aspect = width / height;
     const nextFov = Math.max(40, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(29)) / aspect)));
     const lift = 1 - descent;
-    const readingOffset = this.smoothReading * 2.65;
+    const focus = reducedMotion || width <= 920 ? 0 : this.terminalFocus;
+    const terminal = this.terminalCenter;
+    const distance = Math.max(4.7, 1.26 / (0.28 * 2 * aspect * Math.tan(THREE.MathUtils.degToRad(nextFov / 2))));
+    const lerp = THREE.MathUtils.lerp;
 
     this.nextCamPos.set(
-      readingOffset + this.smoothPointerX,
-      4.23 + lift * 7.6 + this.smoothPointerY,
-      19 + lift * 7,
+      lerp(0, terminal.x, focus) + this.smoothPointerX,
+      lerp(4.23 + lift * 7.6, terminal.y + 0.5, focus) + this.smoothPointerY,
+      lerp(19 + lift * 7, terminal.z + distance, focus),
     );
     this.nextLookAt.set(
-      readingOffset + this.smoothPointerX * 0.22,
-      1.48 + this.smoothPointerY * 0.18,
-      -5,
+      lerp(0, terminal.x, focus) + this.smoothPointerX * 0.22,
+      lerp(1.48, terminal.y - 0.09, focus) + this.smoothPointerY * 0.18,
+      lerp(-5, terminal.z, focus),
     );
 
     const cameraChanged =
@@ -1348,10 +1382,18 @@ export class MarsOutpostScene {
     renderer.render(this.scene, this.camera);
 
     if (cameraChanged) {
-      return Array.from(this.anchors, ([id, anchor]) => {
-        const point = this.projection.copy(anchor).project(this.camera);
-        return { id, x: (point.x * 0.5 + 0.5) * width, y: (0.5 - point.y * 0.5) * height };
-      });
+      const rect = renderer.domElement.getBoundingClientRect();
+      const project = (point: THREE.Vector3): ScreenPoint => {
+        const { x, y } = this.projection.copy(point).project(this.camera);
+        return { x: rect.left + (x * 0.5 + 0.5) * rect.width, y: rect.top + (0.5 - y * 0.5) * rect.height };
+      };
+      return {
+        targets: Array.from(this.anchors, ([id, anchor]) => ({ id, ...project(anchor) })),
+        terminalQuad: {
+          tl: project(this.terminalCorners.tl), tr: project(this.terminalCorners.tr),
+          br: project(this.terminalCorners.br), bl: project(this.terminalCorners.bl),
+        },
+      };
     }
   }
 

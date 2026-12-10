@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from 'vue';
 import { useRoute } from 'vue-router';
 import { WORLDS, type WorldKey } from '@/config/worlds';
 import SpaceCanvas from '@/components/SpaceCanvas.vue';
@@ -19,7 +19,7 @@ import { useHud } from '@/composables/useHud';
 import { useOrbitalView } from '@/composables/useOrbitalView';
 import UranusAboutView from '@/views/UranusAboutView.vue';
 import type { MarsTargetId } from '@/data/marsProjects';
-import type { MarsTargetPoint } from '@/scene/MarsOutpostScene';
+import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { MarsSurfacePhase } from '@/scene/SolarEngine';
 
 const route = useRoute();
@@ -131,6 +131,8 @@ const activeView = computed(() => VIEW_MAP[renderedWorld.value]);
 const activeWorldMeta = computed(() => WORLDS[currentWorld.value]);
 const showDetail = computed(() => isDetailView.value && !isFlying.value && renderedWorld.value === currentWorld.value);
 const marsTargets = ref<MarsTargetPoint[]>([]);
+const marsTerminalQuad = shallowRef<MarsTerminalQuad | null>(null);
+const marsTerminalFocus = ref(0);
 const marsHoveredStation = ref<MarsTargetId | null>(null);
 const marsPhase = ref<MarsSurfacePhase>('orbit');
 const requestMarsSurface = computed(() =>
@@ -138,7 +140,6 @@ const requestMarsSurface = computed(() =>
   renderedWorld.value === 'mars' && sceneReady.value && !isFlying.value,
 );
 const showMarsSurface = computed(() => requestMarsSurface.value && marsPhase.value === 'surface');
-const isMarsReading = computed(() => route.meta.marsSurface === 'readme' && showMarsSurface.value);
 const showOrbitUi = computed(() => !requestMarsSurface.value && marsPhase.value === 'orbit');
 
 watch(showMarsSurface, (visible) => {
@@ -160,8 +161,9 @@ const plateCatalogText = computed(() => {
   <SpaceCanvas
     :mars-surface="requestMarsSurface"
     :mars-hovered-station="marsHoveredStation"
-    :mars-reading="isMarsReading"
+    :mars-terminal-focus="marsTerminalFocus"
     @mars-targets="marsTargets = $event"
+    @mars-terminal-quad="marsTerminalQuad = $event"
     @mars-phase="marsPhase = $event"
   />
   <div
@@ -198,8 +200,10 @@ const plateCatalogText = computed(() => {
       v-if="showMarsSurface"
       class="shell-fg"
       :targets="marsTargets"
+      :terminal-quad="marsTerminalQuad"
       :inert="isHudClean"
       @station-hover="marsHoveredStation = $event"
+      @terminal-focus="marsTerminalFocus = $event"
     />
 
     <Transition name="orbit-detail" type="animation" appear>
