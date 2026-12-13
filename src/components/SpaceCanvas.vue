@@ -139,6 +139,7 @@ let inertiaRafId: number | null = null;
 let inertiaPrevTime: number | undefined;
 
 function applyInertiaCssVars() {
+  engine?.skyCursor.set(inertia.galaxyCursorX, -inertia.galaxyCursorY);
   const style = starfieldRef.value?.style;
   if (!style) return;
   const gPan = 0.5 - inertia.galaxyBlend;
@@ -301,7 +302,9 @@ function paintStars(layer: StarLayer) {
     const py = y * h;
     const opacity = layer.opacity + brightness ** 3 * layer.opacityRange;
     const radius = layer.radius + brightness ** 4 * layer.radiusRange;
-    context.fillStyle = `rgba(192, 215, 255, ${opacity})`;
+    const spectrum = x * 73 + y * 37;
+    const color = spectrum % 1 < 0.18 ? '255, 209, 166' : spectrum % 1 < 0.52 ? '162, 199, 255' : '225, 237, 255';
+    context.fillStyle = `rgba(${color}, ${opacity})`;
     context.beginPath();
     context.arc(px, py, radius, 0, 2 * Math.PI);
     context.fill();
@@ -479,8 +482,8 @@ function handlePointerCancel(event: PointerEvent) {
 onMounted(() => {
   if (starsCanvasRef.value && dustCanvasRef.value) {
     const configs = [
-      { canvas: starsCanvasRef.value, count: 310, radius: 0.25, radiusRange: 0.82, opacity: 0.07, opacityRange: 0.67 },
-      { canvas: dustCanvasRef.value, count: 32, radius: 0.58, radiusRange: 1.18, opacity: 0.18, opacityRange: 0.52 },
+      { canvas: starsCanvasRef.value, count: 610, radius: 0.3, radiusRange: 0.76, opacity: 0.12, opacityRange: 0.7 },
+      { canvas: dustCanvasRef.value, count: 62, radius: 0.49, radiusRange: 1.06, opacity: 0.15, opacityRange: 0.46 },
     ];
     starLayers = configs.map((cfg) => {
       const points = Array.from({ length: cfg.count }, () => ({
@@ -725,7 +728,7 @@ onBeforeUnmount(() => {
     <div class="layer-galaxy-veil is-uranus" />
     <canvas ref="starsCanvasRef" class="layer-stars" />
     <canvas ref="cometCanvasRef" class="layer-comets" />
-    <canvas ref="dustCanvasRef" class="layer-dust" />
+    <div class="layer-dust"><canvas ref="dustCanvasRef" /></div>
     <div ref="accentSkyRef" class="accent-sky" :class="{ 'is-flying': isFlying }">
       <span
         v-for="star in accentStars"
@@ -985,7 +988,7 @@ onBeforeUnmount(() => {
   height: 110%;
   object-fit: cover;
   object-position: center;
-  opacity: calc(0.94 - var(--galaxy-progress, 0) * 0.14);
+  opacity: 0.24;
   transform:
     translate3d(
       calc(var(--galaxy-pan, 0.5) * min(2.4vw, 26px) + var(--galaxy-cursor-x, 0px)),
@@ -1076,12 +1079,26 @@ onBeforeUnmount(() => {
   animation: faint-glimmer var(--period) ease-in-out var(--delay) infinite;
 }
 
+.accent-star.is-twinkling:not(.has-drift)::before {
+  position: absolute;
+  inset: -13px;
+  width: 28px;
+  height: 28px;
+  background:
+    radial-gradient(ellipse 50% 4%, white, transparent),
+    radial-gradient(ellipse 4% 50%, white, transparent),
+    radial-gradient(circle, #fff 3%, #a8caff55 13%, transparent 56%);
+  box-shadow: none;
+}
+
 @keyframes faint-glimmer {
   0%, 63%, 100% { opacity: 0.16; }
   81% { opacity: 0.68; }
 }
 
 .layer-dust {
+  position: absolute;
+  inset: -5%;
   transform: translate3d(
       calc(var(--dust-pan, 0.5) * min(28vw, 180px) + var(--dust-cursor-x, 0px)),
       calc(var(--dust-lift, 0) * 28px + var(--dust-cursor-y, 0px)),
@@ -1089,6 +1106,15 @@ onBeforeUnmount(() => {
     )
     rotate(calc(var(--flight-bank, 0deg) * 1.35))
     scale(calc(1 + var(--flight-surge, 0) * 0.032));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .layer-dust canvas { animation: dust-drift 44s ease-in-out infinite alternate; }
+}
+
+@keyframes dust-drift {
+  from { transform: translate(-2%, 1.5%); opacity: .55; }
+  to { transform: translate(2%, -1.5%); opacity: .96; }
 }
 
 .space-canvas {

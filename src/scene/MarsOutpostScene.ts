@@ -214,7 +214,8 @@ export class MarsOutpostScene {
     });
 
     this.buildTerrain();
-    this.addWheelTracks();
+    const route = this.addWheelTracks();
+    this.scatterBasalt(route.getSpacedPoints(90));
 
     // 1. Terminal — Project README
     const terminal = this.place('terminal', -6.1, 5.2, 1.32);
@@ -276,6 +277,19 @@ export class MarsOutpostScene {
     this.box(consoleGroup, amber, [0.24, 0.024, 0.022], [0.38, -0.26, 0.109], false);
     this.addGlowAccent(consoleGroup, [0, 0.04, 0.22], '#66e4f2', 0.24, 0.22, 1.35, 0.22, 0.03, 1.6, 0.4, 'terminal');
 
+    // Sliding access door, louvred heat sink and paired protective rails.
+    this.box(terminal, frame, [0.84, 0.59, 0.05], [0, 0.62, 0.31]);
+    this.box(terminal, ivory, [0.76, 0.51, 0.04], [0, 0.62, 0.35]);
+    for (let i = 0; i < 5; i++) {
+      this.box(terminal, frame, [0.48, 0.027, 0.028], [-0.05, 0.46 + i * 0.057, 0.375]);
+    }
+    this.box(terminal, copper, [0.65, 0.06, 0.028], [0, 0.80, 0.375]);
+    for (const side of [-1, 1]) {
+      this.box(terminal, ivory, [0.065, 0.67, 0.105], [side * 0.49, 0.6, 0.32]);
+      this.box(consoleGroup, frame, [0.32, 0.055, 0.025], [side * 0.39, 0.29, 0.105]);
+      this.box(consoleGroup, titanium, [0.08, 0.095, 0.08], [side * 0.68, -0.29, 0.1]);
+    }
+
     // 2. PulseIM — Communications dish
     const dish = this.place('pulseim', -4.5, -6.8, 3.0);
     this.pad(dish, 2.28, 24, '#ff9c54');
@@ -291,6 +305,12 @@ export class MarsOutpostScene {
     this.mesh(dish, new THREE.CylinderGeometry(0.24, 0.48, 1.66, 8), frame, [0, 1.74, 0]);
     this.mesh(dish, new THREE.CylinderGeometry(0.32, 0.35, 0.14, 12), copper, [0, 2.46, 0]);
 
+    for (const side of [-1, 1]) {
+      this.strut(dish, new THREE.Vector3(side * 0.85, 0.97, 0.23),
+        new THREE.Vector3(side * 0.19, 2.15, 0.12), 0.045, 0.074, ivory);
+      this.mesh(dish, new THREE.CylinderGeometry(0.13, 0.13, 0.14, 10), copper, [side * 0.85, 1, 0.23]);
+      this.box(dish, frame, [0.095, 0.79, 2.02], [side * 1.26, 0.55, 0.1]);
+    }
     const reflector = new THREE.Group();
     reflector.rotation.set(0.76, 0, -0.26);
     this.dishAzimuth.position.y = 2.54;
@@ -406,6 +426,17 @@ export class MarsOutpostScene {
     this.mesh(relay, new THREE.SphereGeometry(0.08, 12, 10), amber, [0.62, 2.68, -0.28], false);
     this.addGlowAccent(relay, [0.62, 2.68, -0.28], '#ffa459', 0.54, 0.34, 0.56, 0.26, 0.08, 2.4, 2.1, 'onegate');
 
+    // Relay mast truss and hard-mounted service rack.
+    this.box(relay, frame, [0.84, 0.23, 0.68], [-0.36, 1.88, -0.08]);
+    for (let i = 0; i < 5; i++) {
+      this.box(relay, titanium, [0.07, 0.27, 0.72], [-0.69 + 0.16 * i, 1.9, -0.08]);
+    }
+    for (const side of [-1, 1]) {
+      this.strut(relay, new THREE.Vector3(0.62 + side * 0.26, 1.77, -0.28),
+        new THREE.Vector3(0.62, 2.39, -0.28), 0.013, 0.028, copper);
+      this.box(relay, ivory, [0.13, 0.42, 0.08], [side * 0.86, 0.31, 0.73]);
+    }
+
     // 4. ComplianceAgent — Analysis station
     const lab = this.place('complianceagent', 6.3, -6.3, 1.78);
     this.pad(lab, 2.18, 8, '#64e2f0');
@@ -459,6 +490,42 @@ export class MarsOutpostScene {
     const manifold = this.mesh(lab, new THREE.CylinderGeometry(0.055, 0.055, 0.28, 8), copper, [1.34, 0.94, -0.1]);
     manifold.rotation.z = Math.PI / 2;
 
+    this.box(lab, frame, [0.82, 0.12, 0.4], [0.84, 0.2, 0.86]);
+    this.box(lab, titanium, [0.88, 0.065, 0.24], [0.84, 0.12, 1.14]);
+    this.box(lab, glass, [0.26, 0.23, 0.04], [0.84, 0.95, 0.7]);
+    this.box(lab, copper, [1.54, 0.095, 0.042], [-0.37, 0.46, 0.67]);
+    for (const x of [-1.29, 0.46, 1.28]) {
+      this.box(lab, titanium, [0.085, 1.55, 0.085], [x, 0.98, 0.68]);
+    }
+    // Twin photovoltaic wings on a low rack west of the dish.
+    const solarRack = new THREE.Group();
+    solarRack.position.set(-10.6, this.heightAt(-10.6, -9.8), -9.8);
+    solarRack.rotation.y = 0.21;
+    this.scene.add(solarRack);
+    const silicon = this.standardMaterial('#263c5b', { roughness: 0.32, metalness: 0.46 });
+    for (const side of [-1, 1]) {
+      const wing = new THREE.Group();
+      wing.position.set(side * 1.62, 0.96, 0);
+      wing.rotation.x = -0.96;
+      solarRack.add(wing);
+      this.box(solarRack, frame, [0.15, 1.04, 0.18], [wing.position.x, 0.47, 0]);
+      this.box(solarRack, titanium, [0.86, 0.16, 0.68], [wing.position.x, 0.045, 0]);
+      this.box(wing, titanium, [3.13, 1.78, 0.09], [0, 0, 0]);
+      for (let column = 0; column < 4; column++) {
+        for (const row of [-1, 1]) {
+          this.box(wing, silicon, [0.735, 0.81, 0.025], [(column - 1.5) * 0.765, row * 0.427, 0.052], false);
+        }
+      }
+    }
+
+    const feeder = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-12.2, 0, -9.45), new THREE.Vector3(-10.6, 0, -9.1),
+      new THREE.Vector3(-9, 0, -9.45), new THREE.Vector3(-8.35, 0, -8.65),
+      new THREE.Vector3(-7.85, 0, -7.2), new THREE.Vector3(-6.45, 0, -6.75),
+    ]);
+    for (const point of feeder.points) point.y = this.heightAt(point.x, point.z) + 0.045;
+    this.mesh(this.scene, new THREE.TubeGeometry(feeder, 48, 0.042, 6), frame, [0, 0, 0]);
+
     // 5. Shuttle — Return to orbit (three-quarter hero profile showcasing hull, legs & aft thruster glow)
     const ship = this.place('shuttle', 13.5, -13.8, 1.68);
     this.pad(ship, 2.82, 24, '#ff9c54');
@@ -479,6 +546,13 @@ export class MarsOutpostScene {
     // Glossy obsidian wrap cockpit canopy
     const canopy = this.mesh(ship, new THREE.SphereGeometry(0.58, 18, 12), glass, [0, 1.76, 0.64]);
     canopy.scale.set(0.84, 0.44, 1.22);
+    for (const side of [-1, 1]) {
+      const nacelle = this.mesh(ship, new THREE.CylinderGeometry(0.17, 0.24, 1.32, 10), titanium, [side * 1.21, 1.27, -0.39]);
+      nacelle.rotation.x = Math.PI / 2;
+      this.mesh(ship, new THREE.TorusGeometry(0.17, 0.04, 6, 12), copper, [side * 1.21, 1.27, 0.27]);
+      this.mesh(ship, new THREE.CircleGeometry(0.148, 12), frame, [side * 1.21, 1.27, 0.28]);
+      this.box(ship, amber, [0.06, 0.05, 0.19], [side * 1.46, 1.2, -0.36], false);
+    }
     // Wing pods, articulated landing legs, wide footpads & warm-amber running lights
     for (const side of [-1, 1]) {
       this.box(ship, titanium, [1.04, 0.17, 1.38], [side * 0.94, 1.16, -0.3]);
@@ -1149,7 +1223,7 @@ export class MarsOutpostScene {
     }
   }
 
-  private addWheelTracks(): void {
+  private addWheelTracks(): THREE.CatmullRomCurve3 {
     const route = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-4.7, 0, 15),
       new THREE.Vector3(-3.8, 0, 7),
@@ -1202,21 +1276,74 @@ export class MarsOutpostScene {
       buildRibbon(offset, 0.145, 0.036, rimMaterial);
       buildRibbon(offset, 0.088, 0.044, rutMaterial);
     }
+    // Paired chevron impressions follow the local road tangent on both bends.
+    const tread = new THREE.BoxGeometry(0.092, 0.006, 0.029);
+    this.geometries.add(tread);
+    const count = Math.floor(route.getLength() / 0.135);
+    const marks = new THREE.InstancedMesh(tread, rutMaterial, count * 4);
+    const stamp = new THREE.Object3D();
+    let index = 0;
+    for (let i = 0; i < count; i++) {
+      const p = route.getPointAt(i / count);
+      const tangent = route.getTangentAt(i / count);
+      for (const track of [-0.41, 0.41]) {
+        for (const side of [-1, 1]) {
+          const offset = track + side * 0.046;
+          const x = p.x - tangent.z * offset;
+          const z = p.z + tangent.x * offset;
+          stamp.position.set(x, this.heightAt(x, z) + 0.048, z);
+          stamp.rotation.y = Math.atan2(tangent.x, tangent.z) + side * 0.36;
+          stamp.updateMatrix();
+          marks.setMatrixAt(index++, stamp.matrix);
+        }
+      }
+    }
+    this.scene.add(marks);
+    return route;
+  }
+
+  private makeSandColor(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 512;
+    const ctx = canvas.getContext('2d')!;
+    const pixels = ctx.createImageData(512, 512);
+    let seed = 1367;
+    for (let i = 0; i < 512 * 512; i++) {
+      const x = (i % 512) * Math.PI / 256;
+      const z = Math.floor(i / 512) * Math.PI / 256;
+      const ripple = Math.sin(23 * z + 6 * x + 2 * Math.sin(3 * x + z) + Math.cos(4 * z - x));
+      const drift = Math.cos(x + 3 * z) * Math.sin(x * 3 - z * 2);
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const grain = seed / 4294967296 - 0.5;
+      const value = 211 + grain * 75 + drift * 23 + ripple * (9 + 8 * drift);
+      pixels.data.fill(value, i * 4, i * 4 + 3);
+      pixels.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+    const map = this.trackTexture(new THREE.CanvasTexture(canvas));
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(33, 31);
+    map.anisotropy = 4;
+    return map;
   }
 
   private buildTerrain(): void {
-    const ground = new THREE.PlaneGeometry(180, 171, 82, 76).rotateX(-Math.PI / 2).translate(0, 0, -57);
+    const ground = new THREE.PlaneGeometry(180, 171, 144, 138).rotateX(-Math.PI / 2).translate(0, 0, -57);
     const positions = ground.getAttribute('position');
     const low = new THREE.Color('#6c3d31');
     const high = new THREE.Color('#be7c54');
     const color = new THREE.Color();
     const colors = new Float32Array(positions.count * 3);
     for (let i = 0; i < positions.count; i++) {
-      const x = positions.getX(i);
-      const z = positions.getZ(i);
-      positions.setY(i, this.heightAt(x, z));
+      // Concentrate vertices around the pads and ruts, with coarser tessellation past the cliffs.
+      const u = positions.getX(i) / 90;
+      const v = (positions.getZ(i) + 57) / 85.5;
+      const x = u * (34 + 56 * Math.abs(u));
+      const z = v * (28.5 + 114 * Math.max(0, -v));
+      positions.setXYZ(i, x, this.heightAt(x, z), z);
+      ground.attributes.uv.setXY(i, x / 180 + 0.5, (28.5 - z) / 171);
       const patch = THREE.MathUtils.clamp(
-        0.5 +
+        0.46 + 0.12 * Math.sin(x * 2.8 + Math.sin(z * 3.2)) * Math.cos(z * 4.3) +
           Math.sin(x * 0.36 + z * 0.16) * 0.22 +
           Math.cos(z * 0.62 - x * 0.91) * Math.sin(x * 0.43 + z * 0.88) * 0.12,
         0,
@@ -1230,90 +1357,114 @@ export class MarsOutpostScene {
     const terrainMat = this.standardMaterial('#ffffff', {
       vertexColors: true,
       bumpMap: this.regolithBumpTexture,
-      bumpScale: 0.34,
+      map: this.makeSandColor(),
+      bumpScale: 0.52,
       roughnessMap: this.regolithRoughnessTexture,
       roughness: 0.96,
       metalness: 0.03,
     });
     this.mesh(this.scene, ground, terrainMat, [0, 0, 0], false, true);
 
-    // Split rocks into shadow-casting foreground/midground stones & lightweight distant twilight ridges
-    const stoneMat = this.standardMaterial('#925747', {
-      roughness: 0.92,
-      metalness: 0.04,
-      flatShading: true,
-    });
-    const shape = new THREE.DodecahedronGeometry(1);
-    this.geometries.add(shape);
+    this.buildEscarpments();
+  }
 
-    interface RockPlacement {
-      matrix: THREE.Matrix4;
-      color: THREE.Color;
+  private buildEscarpments(): void {
+    // Cross sections run from buried scree up to the caprock, then away over the crest.
+    const profile = [
+      [-0.22, 1.3, 0.65], [0.18, 0.87, 0.95], [0.38, 0.53, 0.84],
+      [0.46, 0.39, 0.7], [0.5, 0.38, 0.92], [0.53, 0.32, 1.08],
+      [0.58, 0.31, 0.62], [0.68, 0.23, 0.83], [0.73, 0.18, 1.06],
+      [0.76, 0.14, 0.61], [0.91, 0.1, 0.82], [0.96, 0.11, 0.96],
+      [1, 0.06, 1.18], [0.96, -0.24, 1], [0.35, -1, 0.68],
+    ] as const;
+    const material = this.standardMaterial('#ffffff', { vertexColors: true, flatShading: true, roughness: 1 });
+    const tint = new THREE.Color();
+    for (const [layer, depth] of [88, 54, 34].entries()) {
+      const geometry = new THREE.PlaneGeometry(1, 1, 420, profile.length - 1);
+      // The first row is the foot of the cliff, reversing PlaneGeometry winding.
+      geometry.index!.array.reverse();
+      const vertices = geometry.getAttribute('position');
+      const colors = new Float32Array(vertices.count * 3);
+      const base = new THREE.Color(['#794852', '#9d5040', '#814033'][layer]);
+      for (let i = 0; i <= 420; i++) {
+        const x = (i / 210 - 1) * (depth + 24);
+        const u = x / (depth + 19) + layer * 3.7;
+        const fracture = Math.sin(u * 147) * 0.46 + Math.sin(u * 329) * 0.3 + Math.cos(u * 63) * 0.47;
+        const plateau = THREE.MathUtils.smoothstep(Math.sin(u * 14) + 0.6 * Math.cos(u * 29) + fracture * 0.22, -0.56, 0.63);
+        const rise = [8.3, 4.6, 1.5][layer] + [3.9, 4.2, 2.1][layer] * plateau
+          + Math.sin(u * 8) * 1.2 + fracture * 0.48 + Math.sin(i * 91.7) * 0.18;
+        const height = Math.max(0.85, rise * [0.67, 0.72, 0.85][layer]);
+        const z = -depth + Math.cos(u * 19) * 3 + Math.sin(u * 48) + fracture * 1.3;
+        for (const [j, [level, slope, brightness]] of profile.entries()) {
+          const index = j * 421 + i;
+          const chip = Math.sin(i * 13.8 + j * 75.1) * Math.cos(i * 31.7 - j);
+          const y = level * height + chip * 0.09;
+          vertices.setXYZ(index, x, j === 0 ? -2 : y, z + height * slope + chip * 0.19);
+          tint.copy(base).multiplyScalar(brightness * (1 + chip * 0.09 + fracture * 0.1));
+          tint.toArray(colors, index * 3);
+        }
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geometry.computeVertexNormals();
+      this.mesh(this.scene, geometry, material, [0, 0, 0], false, false);
     }
-    const nearRocks: RockPlacement[] = [];
-    const farRidges: RockPlacement[] = [];
+  }
+
+  private scatterBasalt(roadSamples: THREE.Vector3[]): void {
+    const shape = new THREE.IcosahedronGeometry(1, 0);
+    this.geometries.add(shape);
+    const material = this.standardMaterial('#ffffff', { roughness: 1, flatShading: true });
+    const shadowRocks = new THREE.InstancedMesh(shape, material, 2600);
+    const pebbleRocks = new THREE.InstancedMesh(shape, material, 2600);
     const transform = new THREE.Object3D();
+    const color = new THREE.Color();
     let seed = 42;
     const random = () => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-
-    for (let i = 0; i < 136; i++) {
-      const x = (random() - 0.5) * 82;
-      const z = 16 - random() * 87;
-      const ridge = z < -39;
-      const distant = z < -55;
-      const size = ridge ? 3 + random() * 7 : 0.12 + random() * 0.48;
-      const rx = x * (distant ? 1.65 : 1);
-      const rz = z - (distant ? 28 : 0);
-
-      // Keep foreground stones clear of landing pads
-      if (!ridge && STATION_FOOTPRINTS.some((s) => Math.hypot(rx - s.x, rz - s.z) < s.clearance)) {
-        // Consume same random sequence for deterministic remaining placements
-        random(); random(); random(); random();
-        continue;
+    let shadowCount = 0;
+    let pebbleCount = 0;
+    for (let i = 0; i < 260; i++) {
+      const cx = (random() - 0.5) * 53;
+      const cz = 13 - random() * 46;
+      const radius = (0.07 + random() ** 3 * 0.63) * (cz < -16 ? 2.3 : 1);
+      for (let j = 0; j < 10; j++) {
+        const size = j === 0 ? radius : 0.018 + random() ** 2 * radius * 0.33;
+        const x = cx + (random() - 0.5) * (j ? 3.8 : 0);
+        const z = cz + (random() - 0.5) * (j ? 2.1 : 0);
+        if (STATION_FOOTPRINTS.some(s => Math.hypot(x - s.x, z - s.z) < s.clearance + size)) continue;
+        if (roadSamples.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 < (size + 0.74) ** 2)) continue;
+        transform.position.set(x, this.heightAt(x, z) - size * 0.09, z);
+        transform.rotation.set(random() * 0.45, random() * Math.PI, random() * 0.43);
+        transform.scale.set(size * 1.25, size * (0.35 + random() * 0.52), size * 0.86);
+        transform.updateMatrix();
+        color.set('#885043').multiplyScalar(0.26 + random() * 0.99);
+        if (size >= 0.16 && z > -24) {
+          shadowRocks.setMatrixAt(shadowCount, transform.matrix);
+          shadowRocks.setColorAt(shadowCount++, color);
+        } else {
+          pebbleRocks.setMatrixAt(pebbleCount, transform.matrix);
+          pebbleRocks.setColorAt(pebbleCount++, color);
+        }
       }
-
-      transform.position.set(rx, this.heightAt(x, z) - size * 0.16, rz);
-      transform.rotation.set(random() * 0.3, random() * Math.PI, random() * 0.37);
-      transform.scale.set(size * (ridge ? 1.8 : 1.14), size * (distant ? 0.92 : 0.58), size * 0.72);
-      transform.updateMatrix();
-
-      const rockColor = new THREE.Color().setHSL(
-        ridge ? 0.048 : 0.055,
-        ridge ? 0.16 : 0.14,
-        (ridge ? 0.4 : 0.44) + random() * 0.28,
-      );
-      if (ridge) farRidges.push({ matrix: transform.matrix.clone(), color: rockColor });
-      else nearRocks.push({ matrix: transform.matrix.clone(), color: rockColor });
     }
+    shadowRocks.count = shadowCount;
+    shadowRocks.castShadow = true;
+    shadowRocks.receiveShadow = true;
+    shadowRocks.instanceMatrix.needsUpdate = true;
+    if (shadowRocks.instanceColor) shadowRocks.instanceColor.needsUpdate = true;
 
-    if (nearRocks.length) {
-      const nearMesh = new THREE.InstancedMesh(shape, stoneMat, nearRocks.length);
-      nearMesh.castShadow = true;
-      nearMesh.receiveShadow = true;
-      nearRocks.forEach((entry, idx) => {
-        nearMesh.setMatrixAt(idx, entry.matrix);
-        nearMesh.setColorAt(idx, entry.color);
-      });
-      nearMesh.instanceMatrix.needsUpdate = true;
-      if (nearMesh.instanceColor) nearMesh.instanceColor.needsUpdate = true;
-      this.scene.add(nearMesh);
-    }
+    pebbleRocks.count = pebbleCount;
+    pebbleRocks.castShadow = false;
+    pebbleRocks.receiveShadow = true;
+    pebbleRocks.instanceMatrix.needsUpdate = true;
+    if (pebbleRocks.instanceColor) pebbleRocks.instanceColor.needsUpdate = true;
 
-    if (farRidges.length) {
-      const ridgeMesh = new THREE.InstancedMesh(shape, stoneMat, farRidges.length);
-      ridgeMesh.castShadow = false;
-      ridgeMesh.receiveShadow = false;
-      farRidges.forEach((entry, idx) => {
-        ridgeMesh.setMatrixAt(idx, entry.matrix);
-        ridgeMesh.setColorAt(idx, entry.color);
-      });
-      ridgeMesh.instanceMatrix.needsUpdate = true;
-      if (ridgeMesh.instanceColor) ridgeMesh.instanceColor.needsUpdate = true;
-      this.scene.add(ridgeMesh);
-    }
+    if (shadowCount > 0) this.scene.add(shadowRocks);
+    else shadowRocks.dispose();
+    if (pebbleCount > 0) this.scene.add(pebbleRocks);
+    else pebbleRocks.dispose();
   }
 
   render(renderer: THREE.WebGLRenderer, descent: number, dt: number, reducedMotion: boolean):

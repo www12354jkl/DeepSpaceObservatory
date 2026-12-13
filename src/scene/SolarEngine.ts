@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createNebulaSky, createOrbiter } from './NebulaSky';
 import type { WorldKey } from '@/config/worlds';
 import type { MarsTargetId } from '@/data/marsProjects';
 import type { HudBearing, HudLockedPlanet } from '@/composables/useHud';
@@ -276,6 +277,10 @@ export class SolarEngine {
   private readonly marsApproachPosition = new THREE.Vector3();
   private readonly marsApproachTarget = new THREE.Vector3();
   private scene = new THREE.Scene();
+  private sky?: ReturnType<typeof createNebulaSky>;
+  private orbiter?: THREE.Group;
+  private orbiterSunLight?: THREE.DirectionalLight;
+  readonly skyCursor = new THREE.Vector2();
   private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 140);
   private callbacks: SolarEngineCallbacks;
   private motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -702,6 +707,25 @@ export class SolarEngine {
       }
 
       const earthDay = earthBundle?.day ?? earthPlaceholderDay;
+      const gas = this.trackTexture(this.textureLoader.load('/textures/nebula.webp', () => {
+        if (!this.disposed && this.ready && this.motionQuery.matches) this.render(0);
+      }));
+      gas.wrapS = THREE.MirroredRepeatWrapping;
+      gas.wrapT = THREE.MirroredRepeatWrapping;
+      this.sky = createNebulaSky(gas, this.worldPosition(this.worlds[0]));
+      this.orbiter = createOrbiter();
+      this.orbiter.traverse(part => {
+        if (!(part instanceof THREE.Mesh)) return;
+        if (!this.geometries.includes(part.geometry)) this.geometries.push(part.geometry);
+        if (!this.materials.includes(part.material)) this.materials.push(part.material);
+      });
+      const sunlight = new THREE.DirectionalLight(0xffe4c0, 3.8);
+      sunlight.position.set(-2, 3, 1);
+      this.orbiterSunLight = sunlight;
+      this.scene.add(this.orbiter, sunlight, new THREE.HemisphereLight(0xc9dfff, 0x997866, .82));
+      this.geometries.push(this.sky.geometry);
+      this.materials.push(this.sky.material);
+      this.scene.add(this.sky);
       const earthClouds = earthBundle?.clouds ?? earthPlaceholderBlack;
       const earthNight = earthBundle?.night ?? earthPlaceholderBlack;
       const earthSpecular = earthBundle?.specular ?? earthPlaceholderBlack;
@@ -1973,6 +1997,28 @@ export class SolarEngine {
       lockedPlanet,
     });
 
+    if (this.sky) {
+      const sky = this.sky.material.uniforms;
+      if (!this.motionQuery.matches) sky.clock.value += dt;
+      sky.aspect.value = aspect;
+      sky.cursor.value.copy(this.skyCursor);
+      sky.pan.value = spacePan;
+      sky.surge.value = warpFactor;
+      sky.tint.value.set(marsBlend, uranusBlend);
+      if (this.orbiterSunLight) {
+        this.orbiterSunLight.position.copy(this.ringSunDirection).multiplyScalar(6);
+      }
+      if (this.orbiter) {
+        const angle = sky.clock.value * .038 + .08;
+        const radius = 1.28;
+        const along = radius * Math.sin(angle);
+        const inclination = .50;
+        this.orbiter.position.set(home.x - radius * Math.cos(angle), home.y + Math.sin(inclination) * along,
+          home.z + Math.cos(inclination) * along);
+        this.orbiter.rotation.set(.27, angle * .8, -.24 + .08 * Math.sin(angle));
+        this.orbiter.scale.setScalar(compact ? .052 : .078);
+      }
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
