@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CopernicusScene } from './CopernicusScene';
+import { LunarSurveyScene } from './LunarSurveyScene';
 import { LunarSurvey } from './LunarSurvey';
 import { createNebulaSky, createOrbiter } from './NebulaSky';
 import type { WorldKey } from '@/config/worlds';
@@ -450,13 +450,16 @@ export class SolarEngine {
   private currentSpacePan = 0;
   private detailMode = false;
   private detailPosition = 0;
-  private crater?: CopernicusScene;
-  private surveyRequested = false;
+  private surveyScene?: LunarSurveyScene;
+  private activeSurveySite: LunarLabId | null = null;
   private surveyZoom = 0;
   private readonly surveyDirection = new THREE.Vector3();
+  private readonly surveyAxis = new THREE.Vector3();
   private readonly surveyRotation = new THREE.Quaternion();
   private readonly surveyAim = new THREE.Quaternion();
-  private readonly surveySite = LUNAR_BEACON_LOCAL.find(site => site.id === 'slingshot')!.dir;
+  private readonly surveySite = LUNAR_BEACON_LOCAL.find(site => site.id === 'slingshot')!.dir.clone();
+  private terminatorSunAngle = 18;
+  private terminatorScatter = 16;
   private detailTransition = { from: 0, elapsed: 0.85 };
 
   // 地球 1× 真实天文钟状态
@@ -1214,20 +1217,38 @@ export class SolarEngine {
     group.add(this.uranusMoonsGroup);
   }
 
-  setSurvey(active: boolean) {
-    this.surveyRequested = active;
-    if (active) {
+  setSurvey(site: LunarLabId | null): void {
+    this.activeSurveySite = site;
+    if (site !== null) {
+      const beacon = LUNAR_BEACON_LOCAL.find((entry) => entry.id === site);
+      if (beacon) this.surveySite.copy(beacon.dir);
       this.stopMoonSpin();
       this.updateMoonHover(false);
-      this.crater ??= new CopernicusScene(() => {
-        if (this.ready && !this.disposed && this.motionQuery.matches) this.render(0);
-      });
+      if (!this.surveyScene) {
+        this.surveyScene = new LunarSurveyScene(() => {
+          if (this.ready && !this.disposed && this.motionQuery.matches) this.render(0);
+        });
+        this.surveyScene.setTerminatorParams(this.terminatorSunAngle, this.terminatorScatter / 100);
+      }
+      this.surveyScene.setSite(site, this.surveyZoom > 0.51);
+    } else {
+      this.surveyScene?.setSite(null, false);
     }
     if (this.ready && this.motionQuery.matches) this.render(0);
   }
 
+  setTerminatorParams(sunAngle: number, scatter: number): void {
+    this.terminatorSunAngle = clamp(sunAngle, -75, 75);
+    this.terminatorScatter = clamp(scatter, 0, 100);
+    this.surveyScene?.setTerminatorParams(this.terminatorSunAngle, this.terminatorScatter / 100);
+    if (this.ready && this.motionQuery.matches && this.surveyZoom > 0) this.render(0);
+  }
+
   private updateSurvey(dt: number, docked: boolean) {
-    const goal = this.surveyRequested && docked ? (this.crater?.ready ? 1 : .48) : 0;
+    const activeSite = this.activeSurveySite;
+    const ready = activeSite !== null && Boolean(this.surveyScene?.isSiteReady(activeSite));
+    const holdInPlace = this.surveyZoom >= 0.66 && Boolean(this.surveyScene?.hasDisplayedSite());
+    const goal = activeSite !== null && docked ? (ready || holdInPlace ? 1 : .48) : 0;
     const previous = this.surveyZoom;
     const immediate = !docked || this.motionQuery.matches;
     this.surveyZoom = immediate ? goal : goal > previous
@@ -1238,11 +1259,21 @@ export class SolarEngine {
   private focusSurveySite() {
     const center = this.worldGroups[3].position;
     const radius = this.worlds[3].radius;
-    const site = this.surveyDirection.copy(this.surveySite).applyQuaternion(this.globes[3].quaternion);
+    const site = this.surveyDirection.copy(this.surveySite).applyQuaternion(this.globes[3].quaternion).normalize();
     const offset = this.camPos.sub(center);
     const distance = offset.length();
+    if (distance < 1e-6) return;
     const align = smootherstep(this.surveyZoom, 0, .49);
-    this.surveyRotation.setFromUnitVectors(offset.normalize(), site);
+    const dir = offset.normalize();
+    if (dir.dot(site) < -0.999) {
+      // Guard against the 180° antipodal vector case so setFromUnitVectors never produces NaN.
+      const axis = Math.abs(dir.y) < 0.9
+        ? this.surveyAxis.set(0, 1, 0).cross(dir).normalize()
+        : this.surveyAxis.set(1, 0, 0).cross(dir).normalize();
+      this.surveyRotation.setFromAxisAngle(axis, Math.PI);
+    } else {
+      this.surveyRotation.setFromUnitVectors(dir, site);
+    }
     this.surveyAim.identity().slerp(this.surveyRotation, align);
     offset.applyQuaternion(this.surveyAim);
     const approach = smootherstep(this.surveyZoom, .09, .64);
@@ -1376,7 +1407,7 @@ export class SolarEngine {
   }
 
   private isPointerOverMoon(x: number, y: number): boolean {
-    if (this.surveyRequested || this.surveyZoom > 0) return false;
+    if (this.activeSurveySite !== null || this.surveyZoom > 0) return false;
     return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'moon' &&
       this.destination === 3 && this.routeFrom === this.routeTo && this.hitsGlobe(3, x, y);
   }
@@ -1950,15 +1981,6 @@ export class SolarEngine {
     const marsDock = this.getDockPose(1, compact, aspect);
     const moonDock = this.getDockPose(3, compact, aspect);
 
-    // Keep distant Mars & Uranus out of the cislunar Earthrise backdrop while docked on Luna or transferring Earth <-> Luna.
-    const cislunarView =
-      (this.routeFrom === 3 && this.routeTo === 3) ||
-      (this.routeFrom === 0 && this.routeTo === 3) ||
-      (this.routeFrom === 3 && this.routeTo === 0);
-    if (this.worldGroups[1]) this.worldGroups[1].visible = !cislunarView;
-    if (this.worldGroups[2]) this.worldGroups[2].visible = !cislunarView;
-    if (this.worldGroups[3]) this.worldGroups[3].visible = this.routeFrom === 3 || this.routeTo === 3;
-
     const s = flying ? this.easeFlight(this.flightU) : 1;
     const fromMars = this.launch?.marsBlend ?? Number(this.routeFrom === 1);
     const toMars = Number(this.routeTo === 1);
@@ -1969,6 +1991,47 @@ export class SolarEngine {
     const fromMoon = this.launch?.moonBlend ?? Number(this.routeFrom === 3);
     const toMoon = Number(this.routeTo === 3);
     const moonBlend = lerp(fromMoon, toMoon, s);
+
+    // Smoothly recede Mars & Uranus into distant starlight as the camera enters cislunar space
+    // so they never abruptly pop out on arrival or pop in on departure.
+    const moonFadeMask = smootherstep(moonBlend, 0.0, 0.14);
+    const marsPresence = lerp(1, smootherstep(marsBlend, 0.26, 0.82), moonFadeMask);
+    const uranusPresence = lerp(1, smootherstep(uranusBlend, 0.26, 0.82), moonFadeMask);
+    const cislunarHop =
+      (this.routeFrom === 0 && this.routeTo === 3) ||
+      (this.routeFrom === 3 && this.routeTo === 0);
+    const moonPresence =
+      this.routeFrom !== 3 && this.routeTo !== 3 && moonBlend < 0.001
+        ? 0
+        : (cislunarHop || !flying)
+          ? 1
+          : smootherstep(moonBlend, 0.14, 0.62);
+
+    if (this.worldGroups[1]) {
+      this.worldGroups[1].visible = marsPresence > 0.002;
+      if (this.worldGroups[1].visible) {
+        this.worldGroups[1].scale.setScalar(marsWorld.radius * marsPresence);
+      }
+    }
+    if (this.worldGroups[2]) {
+      this.worldGroups[2].visible = uranusPresence > 0.002;
+      if (this.worldGroups[2].visible) {
+        const uranusRadius = this.worlds[2].radius * uranusPresence;
+        this.worldGroups[2].scale.setScalar(uranusRadius);
+        if (this.uranusRings) {
+          (this.uranusRings.material as THREE.ShaderMaterial).uniforms.planetRadius.value = Math.max(
+            0.001,
+            uranusRadius,
+          );
+        }
+      }
+    }
+    if (this.worldGroups[3]) {
+      this.worldGroups[3].visible = moonPresence > 0.002;
+      if (this.worldGroups[3].visible) {
+        this.worldGroups[3].scale.setScalar(this.worlds[3].radius * moonPresence);
+      }
+    }
     const fromPan = this.launch?.spacePan ?? worldSpacePan[this.routeFrom];
     const toPan = worldSpacePan[this.routeTo];
     const spacePan = lerp(fromPan, toPan, s);
@@ -2244,8 +2307,16 @@ export class SolarEngine {
       }
       const dist = this.camera.position.distanceTo(sprite.position);
       const farGlow = smoothstep(dist, world.radius * 8.2, world.radius * 13.0);
-      // The screen-space flare bypasses depth testing. Fade it before lunar occultation.
-      const flareVisibility = world === home ? 1 - earthrise : 1;
+      // The screen-space flare bypasses depth testing. Fade it before lunar occultation
+      // and melt it out smoothly alongside receding planets during cislunar transitions.
+      const worldPresence = world === marsWorld
+        ? marsPresence
+        : world === this.worlds[2]
+          ? uranusPresence
+          : world === this.worlds[3]
+            ? moonPresence
+            : 1;
+      const flareVisibility = (world === home ? 1 - earthrise : 1) * smoothstep(worldPresence, 0.0, 0.22);
       const opacity = flareVisibility * farGlow * 0.62 * Math.sin(Math.PI * clamp(this.flightU, 0, 1));
       sprite.visible = opacity > 0.01;
       if (sprite.visible) {
@@ -2525,8 +2596,8 @@ export class SolarEngine {
           this.moonLightUniform.value, animateLuna && fade > .99, fade);
       }
     }
-    if (!this.crater?.coversOrbit(this.surveyZoom)) this.renderer.render(this.scene, this.camera);
-    this.crater?.render(this.renderer, aspect, this.surveyZoom);
+    if (!this.surveyScene?.coversOrbit(this.surveyZoom)) this.renderer.render(this.scene, this.camera);
+    this.surveyScene?.render(this.renderer, aspect, this.surveyZoom, dt, this.motionQuery.matches);
   }
 
   private updateUranusDetailMotion(dt: number, docked: boolean, compact: boolean): void {
@@ -2699,8 +2770,8 @@ export class SolarEngine {
     }
     this.motionQuery.removeEventListener('change', this.handleMotionChange);
     this.renderer?.setAnimationLoop(null);
-    this.crater?.dispose();
-    this.crater = undefined;
+    this.surveyScene?.dispose();
+    this.surveyScene = undefined;
     this.marsOutpost?.dispose();
     this.renderer?.dispose();
     this.renderer = null;

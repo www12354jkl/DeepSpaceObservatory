@@ -24,8 +24,7 @@
 ## 剩余任务
 
 1. **土星观测台（`/saturn`）**：当前仍为静态占位页（`src/views/SaturnTokensView.vue`），待讨论概念视觉并实现三维土星环带场景与 Token 统计界面。
-2. **月球实验舱深度模块**：当前 3 个实验站采用轻量 SVG 参数滑块占位原型，后续可按需替换为独立 WebGL/物理积分模块。
-3. **内容数据管线与线上部署**：将 `content/` 目录纳入构建期数据解析，并完成线上静态托管部署验收。
+2. **内容数据管线与线上部署**：将 `content/` 目录纳入构建期数据解析，并完成线上静态托管部署验收。
 
 ## 2026-12-14 · Codex · 月球光影与地出
 - 接续 46acd96。复查发现固定视空间光向会使月相随构图变化。开始校准光照、引入月球测高数据并调整地出镜头。
@@ -63,3 +62,13 @@
   1. 将 `SolarEngine.ts` 中误置于 `prepareMarsOutpost()` 清理分支的 `this.crater?.dispose()` 移回 `SolarEngine.dispose()`（并置空 `this.crater = undefined`），消除卸载显存泄漏及跨星预热误销毁风险。
   2. 为 `SpaceCanvas.vue` 中的 `target?.setPointerCapture(event.pointerId)` 补充异常兜底，避免合成或非标准指针事件中断拖拽流程。
 - 执行 `pnpm typecheck && pnpm build` 通过（105 个模块，1.26 s；主包 `index-*.js` 930.35 kB，已有体积提示）。EgoLite 1280×800 实机复验 `/moon/lab#slingshot`（Nano Banana B 版底图 + 暗衬轨迹）及返回 `/moon` 拖拽惯性与 HUD 锁定均正常。
+
+## 2026-12-14 · Antigravity（Swarm）· 跨星飞月平滑退场与月球三站点全屏近景实验室
+- **火星 / 天王星飞往月球平滑退场（`src/scene/SolarEngine.ts`）**：
+  - 移除抵达月球瞬间硬切隐藏火星/天王星的 `cislunarView` 布尔开关，改为随 `moonBlend` / `marsBlend` / `uranusBlend` 驱动连续 `marsPresence`、`uranusPresence` 与 `moonPresence` 缩放退场；同步缩放天王星光环着色器 `planetRadius` 及远景星芒 `worldPresence` 衰减，消除抵达月球时外行星突兀消失的问题。
+  - EgoLite 1280×800 8 帧实机连拍验收（火星→月球 4 帧、天王星→月球 2 帧、月球→火星 2 帧）通过。
+- **月球三站点全屏近景实验室升级（Swarm 协作：`engine-architect`、`survey-ui`、`visual-qa`）**：
+  - 生成并核验两张 NASA LRO 风格高精月面底图：`concepts/lunar-survey/tranquillitatis-banana.jpg`（STN-01 静海）与 `concepts/lunar-survey/tycho-banana.jpg`（STN-03 第谷环形山）。
+  - 新增 `src/scene/LunarSurveyScene.ts`，将单一哥白尼场景扩展为三站点统一 3D 近景管线：支持站点定向俯冲、懒加载贴图缓存、`0.42s` 恒定亮度跨站平滑切场，以及 **STN-01 静海专属 WebGL 实时晨昏线着色器**（`sunAngle` 推移晨昏线、`scatter` 平滑切换真空刀切冷蓝地照与暖琥珀-靛蓝瑞利暮光散射带）。`src/scene/CopernicusScene.ts` 保留以兼容 `concepts/lunar-survey/compare.html`。
+  - 新增 `src/views/LunarSurveyView.vue`、`src/views/TerminatorSurvey.vue`、`src/views/BezierSurvey.vue`，重构 `src/views/SlingshotSurvey.vue` 并精简 `src/views/MoonLabView.vue`（移除旧占位实验舱）；三个站点统一接入全屏近景仪器壳层、底部 `01 / 02 / 03` 切换、`← Return to Orbit [Esc]` 胶囊按钮与 `H` 键纯净模式，其中 STN-01 支持 `Sweep Dawn` 扫掠日出与光度响应曲线，STN-03 支持等时 `smootherstep` 刻度、滚转倾角与 `⚡ Retarget` 暖金色 C¹ 中途改道切线。
+  - 两轮 EgoLite 实机验收（`1280×800` 与 `390×844`）通过，修复静海西侧高地高频采样棋盘格摩尔纹、`TERMINATOR`/`SUN` 标签重叠、子午线穿透曲线卡片、返回按钮样式优先级、第谷 `P₃ · ARRIVE` 位置及移动端 `01 02 03` 对齐；0 控制台/WebGL 报错。`pnpm typecheck && pnpm build` 通过（113 模块，1.18 s）。

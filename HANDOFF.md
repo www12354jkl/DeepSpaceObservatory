@@ -4,14 +4,14 @@
 
 ## 当前仓库状态
 
-- **分支与远端**：`main`（远端 `https://github.com/www12354jkl/DeepSpaceObservatory.git`），最近业务提交为 `9c9758b`（月球实验室与银白星云）。
+- **分支与远端**：`main`（远端 `https://github.com/www12354jkl/DeepSpaceObservatory.git`），基于 `28ff567` 已完成跨星飞月平滑退场与月球三站点全屏近景实验室升级。
 - **协作文档**：`AGENTS.md`、`PLAN.md`、`PROGRESS.md`、`DECISIONS.md`、`HANDOFF.md` 已纳入仓库；`.agents/` 仅作本地技能保留，勿随业务代码提交。
 - **知识库同步**：截至 `2026-12-14` 的开发日志、架构说明与思维导图已同步至本地 Obsidian CodeVault。
 
 ## 各世界模块现状
 
 - **Earth（`/`）**：完成。2K→4K 分级贴图、1× 真实天文钟与时间滑块、海洋高光、日出眩光、近地金箔轨道器、蓝紫流动星云。
-- **Luna · Lab（`/moon`、`/moon/lab`）**：完成轨道精修与 STN-02 近景演示。2K 首屏 + 4K NASA LRO/LOLA 月色与高程阴影、绕月真地出（可点击返航）、收暗银白星云、惯性拖拽与环月科学探测器 `LunarSurvey`、实时朔望月相仪；STN-02（`/moon/lab#slingshot`）已接入哥白尼 3D 近景（采用 `copernicus-banana-b-dramatic.jpg`）与双曲线引力弹弓演示，STN-01/03 保留左移银灰玻璃实验舱。
+- **Luna · Lab（`/moon`、`/moon/lab`）**：全部三站点完成轨道精修与全屏 3D 近景实验室。2K 首屏 + 4K NASA LRO/LOLA 月色与高程阴影、绕月真地出（可点击返航）、收暗银白星云、惯性拖拽与环月科学探测器 `LunarSurvey`、实时朔望月相仪；`STN-01`（`#terminator` 静海实时 WebGL 晨昏线重打光与瑞利散射）、`STN-02`（`#slingshot` 哥白尼双曲线引力弹弓）与 `STN-03`（`#bezier` 第谷三次贝塞尔航线与 C¹ 改道）均通过 `LunarSurveyScene.ts` 与 `LunarSurveyView.vue` 实现轨道锁定俯冲、3D 地形起伏与跨站无缝切场。
 - **Mars（`/mars`、`/mars/surface`、`/mars/readme`、`/mars/:slug`）**：完成。轨道精选笔记、3D 地表着陆前哨站、分层崖壁/车辙/岩块、双路径引线标注、四角 `matrix3d` 终端展开与交互式 SVG 项目拓扑。
 - **Uranus（`/uranus`、`/uranus/profile`）**：完成。97.77° 竖直冰环、3 颗莎士比亚外链冰卫星、左移个人履历与星环时间轴。
 - **Saturn（`/saturn`）**：待建。当前 `src/views/SaturnTokensView.vue` 为静态占位页。
@@ -50,3 +50,7 @@ pnpm dev
 
 ### 2026-12-14 · Antigravity · Bug 修复与当前主贴图确认
 已修复 `SolarEngine.ts` 中 `this.crater?.dispose()` 错位引发的卸载显存泄漏/跨星误销毁，以及 `SpaceCanvas.vue` 中 `setPointerCapture` 异常兜底。STN-02 当前正式底图为 `concepts/lunar-survey/copernicus-banana-b-dramatic.jpg`，原 `public/textures/copernicus-study.webp` 与 `concepts/lunar-survey/compare.html` 保留作对照页使用。
+
+### 2026-12-14 · Antigravity（Swarm）· 飞月退场修复与月球三站点全屏近景落地
+- 修复从火星/天王星飞往月球时外行星在抵达帧突兀消失的问题，改为随 `moonBlend` 平滑缩放退场并同步光环 `planetRadius` 与星芒衰减。
+- 泛化 `LunarSurveyScene.ts` 与 `LunarSurveyView.vue` 覆盖全部 3 处月面实验站（新增静海 `tranquillitatis-banana.jpg` + 实时 WebGL 晨昏线重打光、第谷 `tycho-banana.jpg` + 贝塞尔航线与 C¹ 改道，保留哥白尼原貌及 `CopernicusScene.ts` 对照页兼容），桌面端 `1280×800` 与移动端 `390×844` 两轮实机验收及构建均已通过。下一步可直接启动 **Saturn · Tokens（`/saturn`）**。

@@ -11,7 +11,7 @@ import LunarPhaseControl from '@/components/LunarPhaseControl.vue';
 import StarMapDialog from '@/components/StarMapDialog.vue';
 import ArrivalBanner from '@/components/ArrivalBanner.vue';
 import EarthHomeView from '@/views/EarthHomeView.vue';
-import SlingshotSurvey from '@/views/SlingshotSurvey.vue';
+import LunarSurveyView from '@/views/LunarSurveyView.vue';
 import MoonLabView from '@/views/MoonLabView.vue';
 import MarsNotesView from '@/views/MarsNotesView.vue';
 import MarsSurfaceView from '@/views/MarsSurfaceView.vue';
@@ -20,6 +20,7 @@ import { useFlight } from '@/composables/useFlight';
 import { useHud } from '@/composables/useHud';
 import { useOrbitalView } from '@/composables/useOrbitalView';
 import UranusAboutView from '@/views/UranusAboutView.vue';
+import { getLunarLab, isLunarLabId, type LunarLabId } from '@/data/lunarLabs';
 import type { MarsTargetId } from '@/data/marsProjects';
 import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { MarsSurfacePhase } from '@/scene/SolarEngine';
@@ -132,7 +133,20 @@ onBeforeUnmount(() => {
 const activeView = computed(() => VIEW_MAP[renderedWorld.value]);
 const activeWorldMeta = computed(() => WORLDS[currentWorld.value]);
 const showDetail = computed(() => isDetailView.value && !isFlying.value && renderedWorld.value === currentWorld.value);
-const copernicus = computed(() => showDetail.value && currentWorld.value === 'moon' && route.hash === '#slingshot');
+const activeLunarSurvey = computed<LunarLabId | null>(() => {
+  if (!showDetail.value || currentWorld.value !== 'moon') return null;
+  const raw = route.hash.replace(/^#/, '');
+  return isLunarLabId(raw) ? raw : 'terminator';
+});
+const lastLunarSurvey = ref<LunarLabId>('terminator');
+watch(activeLunarSurvey, (site) => {
+  if (site) lastLunarSurvey.value = site;
+}, { immediate: true });
+const [terminatorSunControl, terminatorScatterControl] = getLunarLab('terminator').controls;
+const terminatorParams = ref<{ sunAngle: number; scatter: number }>({
+  sunAngle: terminatorSunControl.defaultValue,
+  scatter: terminatorScatterControl.defaultValue,
+});
 const surveyZoom = ref(0);
 const marsTargets = ref<MarsTargetPoint[]>([]);
 const marsTerminalQuad = shallowRef<MarsTerminalQuad | null>(null);
@@ -163,7 +177,8 @@ const plateCatalogText = computed(() => {
 
 <template>
   <SpaceCanvas
-    :copernicus="copernicus"
+    :survey-site="activeLunarSurvey"
+    :terminator-params="terminatorParams"
     @survey-zoom="surveyZoom = $event"
     :mars-surface="requestMarsSurface"
     :mars-hovered-station="marsHoveredStation"
@@ -212,14 +227,17 @@ const plateCatalogText = computed(() => {
       @terminal-focus="marsTerminalFocus = $event"
     />
 
-    <SlingshotSurvey
-      v-if="copernicus || (surveyZoom > 0 && !showDetail && !isFlying)"
+    <LunarSurveyView
+      v-if="activeLunarSurvey || (surveyZoom > 0 && !showDetail && !isFlying)"
+      :site="activeLunarSurvey ?? lastLunarSurvey"
       :zoom="surveyZoom"
-      :inert="isHudClean || !copernicus"
+      :terminator-params="terminatorParams"
+      :inert="isHudClean || !activeLunarSurvey"
       v-show="!isHudClean"
+      @update:terminator-params="terminatorParams = $event"
     />
     <Transition name="orbit-detail" type="animation" appear>
-      <main v-if="showDetail && !copernicus" class="orbit-detail shell-fg" :inert="isHudClean">
+      <main v-if="showDetail && !activeLunarSurvey" class="orbit-detail shell-fg" :inert="isHudClean">
         <component :is="activeView" detail :slug="renderedSlug" />
       </main>
     </Transition>

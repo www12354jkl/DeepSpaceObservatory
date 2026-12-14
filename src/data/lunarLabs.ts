@@ -13,8 +13,11 @@ export interface LunarLabControl {
 export interface LunarLabModule {
   id: LunarLabId;
   code: string;
+  indexLabel: '01' | '02' | '03';
+  displayCode: string;
   craterName: string;
   coordLabel: string;
+  coordDisplay: string;
   /** Selenographic latitude in degrees (-90..+90, north positive). */
   lat: number;
   /** Selenographic longitude in degrees (-180..+180, east positive). */
@@ -23,6 +26,7 @@ export interface LunarLabModule {
   tabLabel: string;
   subtitle: string;
   category: string;
+  fieldNotesLabel: string;
   summary: string;
   notes: readonly string[];
   snippetLang: string;
@@ -40,19 +44,23 @@ export const LUNAR_LABS: readonly LunarLabModule[] = [
   {
     id: 'terminator',
     code: 'STN-01',
+    indexLabel: '01',
+    displayCode: 'STN–01',
     craterName: 'Mare Tranquillitatis',
     coordLabel: '0.7°N 23.5°E',
+    coordDisplay: '0.7° N　23.5° E',
     lat: 1,
     lon: 24,
     title: 'Terminator Shader Lab',
     tabLabel: 'Terminator Lab',
     subtitle: '用 Shader 写一道晨昏线',
     category: 'GLSL · Photometry',
+    fieldNotesLabel: 'Photometry　/　01',
     summary:
       'Compare atmospheric Rayleigh twilight scattering with the Moon’s vacuum knife-edge terminator and cool Earthshine fill.',
     notes: [
-      '行星的晨昏线不是简单的明暗二分：地球有一层大气折射出的暖橙薄暮带，而月球几乎没有大气，光线掠过撞击坑壁时会拉出极其锋利的明暗对比。',
-      '在着色器里，我们同时采样宏观球面法线与微观撞击坑高度场法线，再按月相角动态叠加地球反射的冷蓝色地照（Earthshine），让暗面在深空中依然保有雕塑感。',
+      '行星的晨昏线不是简单的明暗二分：地球有一层大气折射出的暖橙薄暮带，而月球几乎没有大气，光线掠过静海撞击坑壁与皱脊时会拉出极其锋利的明暗对比。',
+      '滑动 Sun Elevation 可直接在三维月表 relief 上推动实时光照晨昏线；将 Atmosphere 从 0% 拉高，则可观察真空刀锋过渡如何展宽为暖橙色瑞利薄暮带，并与暗面冷蓝色地照（Earthshine）衔接。',
     ],
     snippetLang: 'glsl',
     snippet: `float sunMacro = dot(macroNormal, uSunDir);
@@ -62,20 +70,24 @@ float relief = pow(max(sunLocal, 0.0), 0.72) * terminator;
 vec3 earthshine = vec3(0.14, 0.24, 0.40) * (1.0 - terminator) * uEarthshine;`,
     controls: [
       { key: 'sunAngle', label: 'Sun Elevation', unit: '°', min: -75, max: 75, step: 1, defaultValue: 18 },
-      { key: 'scatter', label: 'Atmosphere Softness', unit: '%', min: 0, max: 100, step: 2, defaultValue: 16 },
+      { key: 'scatter', label: 'Atmosphere', unit: '%', min: 0, max: 100, step: 2, defaultValue: 16 },
     ],
   },
   {
     id: 'slingshot',
     code: 'STN-02',
+    indexLabel: '02',
+    displayCode: 'STN–02',
     craterName: 'Copernicus',
     coordLabel: '9.6°N 20.1°W',
+    coordDisplay: '9.6° N　20.1° W',
     lat: 9.6,
     lon: -20.1,
     title: 'Gravity Slingshot Sandbox',
     tabLabel: 'Slingshot Sandbox',
     subtitle: '地月引力弹弓沙盒',
     category: 'Orbital · Mechanics',
+    fieldNotesLabel: 'Orbital mechanics　/　02',
     summary: 'Explore how approach speed and periapsis altitude change a lunar flyby.',
     notes: [
       '把中央峰当作月心标记，青色曲线代表探测器相对月球的双曲线轨道。地貌用于定位和展示，轨迹与地表不按同一比例绘制。',
@@ -93,19 +105,23 @@ const turn = 2 * Math.asin(1 / e);`,
   {
     id: 'bezier',
     code: 'STN-03',
+    indexLabel: '03',
+    displayCode: 'STN–03',
     craterName: 'Tycho Crater',
     coordLabel: '43.3°S 11.2°W',
+    coordDisplay: '43.3° S　11.2° W',
     lat: -41,
     lon: -11,
     title: 'Orbital Bézier Flight',
     tabLabel: 'Orbital Bézier',
     subtitle: '星际航线是怎么做的',
     category: 'Camera · Spline',
+    fieldNotesLabel: 'Camera spline　/　03',
     summary:
       'Inspect how cubic Bézier camera arcs, derivative speed curves, and mid-flight turn braking keep interplanetary flights fluid.',
     notes: [
-      '在深空观测站里，所有星球之间的跨轨飞跃都不是直线插值：起飞和进近由三次贝塞尔曲线控制抬升弧度，再叠加导数驱动的巡航倾转（Roll）与视野微张（FOV Surge）。',
-      '即使在飞行半途点击折返或切换目标，引擎也会捕获当前瞬时相机位置与速度矢量作为新曲线的切线起点，保证零跳变、带惯性的丝滑转向。',
+      '深空观测站中所有跨星飞跃都由三次贝塞尔曲线控制：调节 Arc Lift 会抬升控制手柄 P₁ / P₂ 的巡航弧度，沿曲线分布的等时短刻度直观展示了 smootherstep 非线性加减速密度与倾转滚转（Bank Roll）。',
+      '开启 Retarget 可观察引擎的中途变轨机制：从当前探测器位置与瞬时速度切线 B′(t) 出发构造一条 C¹ 切线连续的琥珀色新航线，避免中途折返时出现速度跳变或折角。',
     ],
     snippetLang: 'ts',
     snippet: `const w = 1 - Math.pow(1 - clamp(u, 0, 1), 1.28);
@@ -113,7 +129,7 @@ const eased = smootherstep(w, 0, 1);
 evalCubic(fromPos, cp1, cp2, toPos, eased, cameraPos);
 const roll = flightDir * 0.052 * Math.sin(Math.PI * eased);`,
     controls: [
-      { key: 'lift', label: 'Cruise Arc Lift', unit: '×', min: 0.2, max: 1.6, step: 0.05, defaultValue: 0.9 },
+      { key: 'lift', label: 'Arc Lift', unit: '×', min: 0.2, max: 1.6, step: 0.05, defaultValue: 0.9 },
       { key: 'progress', label: 'Flight Scrub', unit: '%', min: 0, max: 100, step: 1, defaultValue: 46 },
     ],
   },

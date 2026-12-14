@@ -12,7 +12,7 @@ import {
 import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { WorldKey } from '@/config/worlds';
 import { MARS_SURFACE_PATH, type MarsTargetId } from '@/data/marsProjects';
-import { LUNAR_LABS, lunarLabHashPath } from '@/data/lunarLabs';
+import { LUNAR_LABS, lunarLabHashPath, type LunarLabId } from '@/data/lunarLabs';
 import { useFlight } from '@/composables/useFlight';
 import { useSolarClock } from '@/composables/useSolarClock';
 import { useLunarPhase } from '@/composables/useLunarPhase';
@@ -22,7 +22,8 @@ import { useHud } from '@/composables/useHud';
 import { profile } from '@/data/profile';
 
 const props = defineProps<{
-  copernicus: boolean;
+  surveySite: LunarLabId | null;
+  terminatorParams: { sunAngle: number; scatter: number };
   marsSurface: boolean;
   marsHoveredStation: MarsTargetId | null;
   marsTerminalFocus: number;
@@ -709,8 +710,9 @@ onMounted(() => {
   });
 
   engine.setUranusMilestone(selectedMilestone.value);
-  engine.setSurvey(props.copernicus);
-  engine.setDetailMode(isDetailView.value && !props.copernicus, true);
+  engine.setTerminatorParams(props.terminatorParams.sunAngle, props.terminatorParams.scatter);
+  engine.setSurvey(props.surveySite);
+  engine.setDetailMode(isDetailView.value && !props.surveySite, true);
   engine.setMarsHoveredStation(props.marsHoveredStation);
   engine.setMarsTerminalFocus(props.marsTerminalFocus);
   void engine.mount(planetCanvasRef.value, currentWorld.value);
@@ -750,11 +752,18 @@ watch(currentWorld, (next) => {
   }
 });
 
-watch([isDetailView, () => props.copernicus], ([detail, survey]) => {
-  engine?.setSurvey(survey);
-  engine?.setDetailMode(detail && !survey);
+watch([isDetailView, () => props.surveySite], ([detail, site]) => {
+  engine?.setSurvey(site);
+  engine?.setDetailMode(detail && !site);
   pauseSatellites(false);
 });
+
+watch(
+  () => [props.terminatorParams.sunAngle, props.terminatorParams.scatter] as const,
+  ([sunAngle, scatter]) => {
+    engine?.setTerminatorParams(sunAngle, scatter);
+  },
+);
 
 watch(() => props.marsSurface, (surface) => {
   engine?.setMarsSurface(surface);
