@@ -105,6 +105,12 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
   color: var(--accent);
 }
 
+.rail-moon[aria-current="page"] i {
+  border-color: var(--accent);
+  background: #edf4ff;
+  box-shadow: 0 0 9px 2px var(--accent);
+}
+
 .rail-moon::before {
   content: "";
   position: absolute;

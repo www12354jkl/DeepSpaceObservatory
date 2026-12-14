@@ -141,6 +141,80 @@ export const MOON_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+export const LUNA_VERTEX_SHADER = /* glsl */ `
+  varying vec2 surfaceUv;
+  varying vec3 surfaceNormal;
+  varying vec3 viewPosition;
+  void main() {
+    surfaceUv = uv;
+    surfaceNormal = normalize(normalMatrix * normal);
+    vec4 viewVertex = modelViewMatrix * vec4(position, 1.0);
+    viewPosition = viewVertex.xyz;
+    gl_Position = projectionMatrix * viewVertex;
+  }
+`;
+
+export const LUNA_SURFACE_FRAGMENT_SHADER = /* glsl */ `
+  varying vec2 surfaceUv;
+  varying vec3 surfaceNormal;
+  varying vec3 viewPosition;
+  uniform sampler2D day;
+  uniform vec3 light;
+  uniform float earthshine;
+
+  void main() {
+    vec3 macroNormal = normalize(surfaceNormal);
+    vec3 viewDir = normalize(-viewPosition);
+    float facing = clamp(dot(macroNormal, viewDir), 0.0, 1.0);
+
+    vec3 texel = texture2D(day, surfaceUv).rgb;
+    // Subtle photo-derived micro-relief so real craters catch raking light along the terminator
+    float du = 1.0 / 2048.0;
+    float dv = 1.0 / 1024.0;
+    float lumC = dot(texel, vec3(0.299, 0.587, 0.114));
+    float lumU = dot(texture2D(day, vec2(fract(surfaceUv.x + du), surfaceUv.y)).rgb, vec3(0.299, 0.587, 0.114));
+    float lumV = dot(texture2D(day, vec2(surfaceUv.x, clamp(surfaceUv.y + dv, 0.001, 0.999))).rgb, vec3(0.299, 0.587, 0.114));
+
+    vec3 upRef = abs(macroNormal.y) > 0.92 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    vec3 tangent = normalize(cross(upRef, macroNormal));
+    vec3 bitangent = cross(macroNormal, tangent);
+    float reliefGain = 1.35 * smoothstep(0.05, 0.35, facing);
+    vec3 bumpedNormal = normalize(
+      macroNormal - tangent * ((lumU - lumC) * reliefGain) - bitangent * ((lumV - lumC) * reliefGain)
+    );
+
+    float sunMacro = dot(macroNormal, light);
+    float sunLocal = dot(bumpedNormal, light);
+
+    // Zero-atmosphere knife-edge lunar terminator + dusty regolith photometric curve
+    float macroShadow = smoothstep(-0.04, 0.13, sunMacro);
+    float diffuse = max(sunLocal, 0.0);
+    float regolith = pow(diffuse, 0.78) * (0.76 + 0.24 / max(0.34, diffuse + facing));
+    float directLight = regolith * macroShadow;
+
+    // Gentle cool-silver lunar color grade harmonizing with the observatory palette
+    vec3 albedo = mix(texel, texel * vec3(0.95, 0.98, 1.04), 0.55);
+
+    // Soft cool-blue Earthshine kissing the dark lunar hemisphere
+    float nightMask = 1.0 - smoothstep(-0.06, 0.16, sunMacro);
+    vec3 earthDir = normalize(vec3(-0.46, 0.36, 0.81));
+    float earthFacing = 0.44 + 0.56 * max(dot(bumpedNormal, earthDir), 0.0);
+    vec3 earthshineTint = vec3(0.065, 0.125, 0.24) * earthshine * earthFacing * nightMask;
+
+    // Crisp vacuum sunlit limb sheen + subtle blue dark-limb rim
+    float sunlitLimb = pow(1.0 - facing, 5.0) * smoothstep(-0.02, 0.38, sunMacro) * 0.24;
+    float earthLimb = pow(1.0 - facing, 3.8) * nightMask * earthshine * 0.13;
+
+    vec3 color = albedo * (directLight * 1.18 + 0.005);
+    color += albedo * earthshineTint;
+    color += vec3(0.86, 0.92, 0.99) * sunlitLimb;
+    color += vec3(0.34, 0.58, 0.88) * earthLimb;
+
+    gl_FragColor = vec4(color, 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
 export const URANUS_RING_VERTEX_SHADER = /* glsl */ `
   varying vec3 ringPosition;
   varying float ringRadius;

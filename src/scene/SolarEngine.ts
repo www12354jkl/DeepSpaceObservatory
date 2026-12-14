@@ -2,10 +2,14 @@ import * as THREE from 'three';
 import { createNebulaSky, createOrbiter } from './NebulaSky';
 import type { WorldKey } from '@/config/worlds';
 import type { MarsTargetId } from '@/data/marsProjects';
+import { LUNAR_LABS, type LunarLabId } from '@/data/lunarLabs';
+import { computeLiveLunarPhase, wrapPhase } from '@/composables/useLunarPhase';
 import type { HudBearing, HudLockedPlanet } from '@/composables/useHud';
 import { MarsOutpostScene, type MarsTargetPoint, type MarsTerminalQuad } from './MarsOutpostScene';
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
+  LUNA_SURFACE_FRAGMENT_SHADER,
+  LUNA_VERTEX_SHADER,
   MOON_FRAGMENT_SHADER,
   PLANET_SURFACE_FRAGMENT_SHADER,
   PLANET_VERTEX_SHADER,
@@ -29,6 +33,7 @@ export interface EngineTelemetry {
   flying: boolean;
   marsBlend: number;
   uranusBlend: number;
+  moonBlend: number;
   spacePan: number;
   flightVelocity: number;
   marsVelocity: number;
@@ -58,15 +63,28 @@ export interface SolarEngineCallbacks {
   onEarthHoverChange?: (hovering: boolean) => void;
   onMarsHoverChange?: (hovering: boolean) => void;
   onUranusHoverChange?: (hovering: boolean) => void;
+  onMoonHoverChange?: (hovering: boolean) => void;
+  onEarthriseHoverChange?: (hovering: boolean) => void;
+  onEarthriseClick?: () => void;
   onPlanetClick?: () => void;
   onUranusSatellites?: (points: ScreenPoint[]) => void;
   onUranusTimeline?: (points: TimelinePoint[]) => void;
+  onMoonBeacons?: (points: MoonBeaconPoint[]) => void;
   onMarsTargets?: (points: MarsTargetPoint[]) => void;
   onMarsTerminalQuad?: (quad: MarsTerminalQuad) => void;
   onMarsPhase?: (phase: MarsSurfacePhase, surfaceVisible: boolean, dust: number) => void;
 }
 
 export interface TimelinePoint { x: number; y: number }
+
+export interface MoonBeaconPoint {
+  id: LunarLabId;
+  x: number;
+  y: number;
+  side: 'left' | 'right';
+  visible: boolean;
+  opacity: number;
+}
 
 export interface ScreenPoint {
   x: number;
@@ -76,10 +94,10 @@ export interface ScreenPoint {
   visible: boolean;
 }
 
-type SceneIndex = 0 | 1 | 2;
-const sceneIndex: Record<WorldKey, SceneIndex> = { earth: 0, moon: 0, mars: 1, saturn: 0, uranus: 2 };
+type SceneIndex = 0 | 1 | 2 | 3;
+const sceneIndex: Record<WorldKey, SceneIndex> = { earth: 0, moon: 3, mars: 1, saturn: 0, uranus: 2 };
 const railIndex: Record<WorldKey, number> = { earth: 0, moon: 0, mars: 1, saturn: 2, uranus: 3 };
-const worldSpacePan: Record<SceneIndex, number> = { 0: 0, 1: 1, 2: -0.72 };
+const worldSpacePan: Record<SceneIndex, number> = { 0: 0, 1: 1, 2: -0.72, 3: -0.18 };
 
 const BEARING_META: readonly { key: 'earth' | 'mars' | 'uranus'; name: string; glyph: string; color: string }[] = [
   { key: 'earth', name: 'EARTH', glyph: '♁', color: '#74ceff' },
@@ -93,7 +111,20 @@ const DOCK_BEARING_OFFSETS: Record<SceneIndex, readonly [number, number, number]
   0: [0, 38, -34],   // Earth dock: Uranus left (-34°), Mars right (+38°)
   1: [-38, 0, 34],   // Mars dock: Earth left (-38°), Uranus right (+34°)
   2: [36, -32, 0],   // Uranus dock: Mars left (-32°), Earth right (+36°)
+  3: [-14, 34, -40], // Luna dock: Earth nearby left (-14°), Mars right (+34°), Uranus far left (-40°)
 };
+
+// Selenographic coordinates mapped onto Three.js SphereGeometry's equirectangular UV
+// (u = 0.5 prime meridian lies on +X before the initial -PI/2 yaw turns the near side toward +Z).
+const LUNAR_BEACON_LOCAL = LUNAR_LABS.map((lab) => {
+  const lat = THREE.MathUtils.degToRad(lab.lat);
+  const lon = THREE.MathUtils.degToRad(lab.lon);
+  const cosLat = Math.cos(lat);
+  return {
+    id: lab.id,
+    dir: new THREE.Vector3(cosLat * Math.cos(lon), Math.sin(lat), -cosLat * Math.sin(lon)).normalize(),
+  };
+});
 
 // 3 颗莎士比亚外链冰卫星：共面分布在天王星竖环外侧的深空轨道（约 12~16px 写实 3D 迷你冰月）
 const URANUS_MOON_ORBIT_RADIUS = 1.94;
@@ -113,7 +144,7 @@ interface UranusMoon {
 }
 
 interface SceneWorld {
-  key: 'earth' | 'mars' | 'uranus';
+  key: 'earth' | 'mars' | 'uranus' | 'moon';
   au: number;
   rim: number;
   flareColor: number;
@@ -289,8 +320,10 @@ export class SolarEngine {
 
   private readonly baseFov = 42;
   private readonly earthSun = getSeasonalEarthSun();
-  private readonly worlds: [SceneWorld, SceneWorld, SceneWorld];
+  private readonly worlds: [SceneWorld, SceneWorld, SceneWorld, SceneWorld];
   private readonly lightUniform = { value: new THREE.Vector3() };
+  private readonly moonLightUniform = { value: new THREE.Vector3(0.75, 0.20, 0.63).normalize() };
+  private readonly moonEarthshineUniform = { value: 0.48 };
   private readonly cloudShiftUniform = { value: 0 };
   private readonly uranusRimGain = { value: 1 };
   private readonly detailPointer = new THREE.Vector2();
@@ -298,6 +331,20 @@ export class SolarEngine {
   private detailBreathElapsed = 0;
 
   private globes: THREE.Mesh[] = [];
+  private worldGroups: THREE.Group[] = [];
+  private lunarPhase = computeLiveLunarPhase();
+  // Rotate u = 0.5 prime meridian (+X) to face the camera (+Z) so the familiar near side faces us.
+  private moonYaw = -Math.PI / 2;
+  private moonPitch = 0;
+  private lastHoverMoon = false;
+  private lastHoverEarthrise = false;
+  private moonPointer: { x: number; y: number; lastX: number; lastY: number; dragged: boolean } | null = null;
+  private readonly moonBeaconWorld = new THREE.Vector3();
+  private readonly moonBeaconNormal = new THREE.Vector3();
+  private readonly moonBeaconCamDir = new THREE.Vector3();
+  private readonly moonScreenCenter = new THREE.Vector3();
+  private readonly moonNormalMatrix = new THREE.Matrix3();
+  private lastMoonBeaconsSent = false;
   private readonly ringSunDirection = new THREE.Vector3();
   private uranusRings: THREE.Mesh | null = null;
   private readonly ringTimelineDirection = new THREE.Vector2();
@@ -329,6 +376,7 @@ export class SolarEngine {
   private readonly streakColorEarth = new THREE.Color(0x9ed4ff);
   private readonly streakColorMars = new THREE.Color(0xffb48e);
   private readonly streakColorUranus = new THREE.Color(0x9cd8db);
+  private readonly streakColorMoon = new THREE.Color(0xd9e4f2);
   private readonly streakHeadColor = new THREE.Color();
 
   private readonly camPos = new THREE.Vector3();
@@ -348,7 +396,9 @@ export class SolarEngine {
   private textureLoader = new THREE.TextureLoader();
   private earthMaterial: THREE.ShaderMaterial | null = null;
   private marsMaterial: THREE.ShaderMaterial | null = null;
+  private moonMaterial: THREE.ShaderMaterial | null = null;
   private marsTexturePromise: Promise<void> | null = null;
+  private moonTexturePromise: Promise<void> | null = null;
   private earth2kPromise: Promise<void> | null = null;
   private earth4kScheduled = false;
   private earth4kIdleHandle: number | null = null;
@@ -372,6 +422,7 @@ export class SolarEngine {
     fov: number;
     marsBlend: number;
     uranusBlend: number;
+    moonBlend: number;
     spacePan: number;
     au: number;
   } | null = null;
@@ -381,6 +432,7 @@ export class SolarEngine {
   private currentAu = 1;
   private currentMarsBlend = 0;
   private currentUranusBlend = 0;
+  private currentMoonBlend = 0;
   private currentSpacePan = 0;
   private detailMode = false;
   private detailPosition = 0;
@@ -450,8 +502,40 @@ export class SolarEngine {
         z: -19,
         radius: 1.35,
       },
+      {
+        key: 'moon',
+        au: 1.0,
+        rim: 0xd9e4f2,
+        flareColor: 0xe6effa,
+        // Front-upper-left sunlight so the distant Earthrise glows as a vivid blue-and-white marble
+        lightDir: new THREE.Vector3(-0.56, 0.34, 0.75).normalize(),
+        tilt: THREE.MathUtils.degToRad(6.68),
+        spin: 0,
+        x: -4.41,
+        y: -3.24,
+        z: 15.0,
+        radius: 0.62,
+      },
     ];
     this.lightUniform.value.copy(this.worlds[0].lightDir);
+    this.updateMoonLighting();
+  }
+
+  private updateMoonLighting(): void {
+    const angle = this.lunarPhase * Math.PI * 2;
+    const elev = 0.16;
+    const cosE = Math.cos(elev);
+    this.moonLightUniform.value
+      .set(Math.sin(angle) * cosE, Math.sin(elev), -Math.cos(angle) * cosE)
+      .normalize();
+    // Maximum Earthshine near New Moon (angle ~ 0), gentler near Full Moon (angle ~ PI)
+    this.moonEarthshineUniform.value = 0.28 + 0.62 * (0.5 + 0.5 * Math.cos(angle));
+  }
+
+  setLunarPhase(phase: number): void {
+    this.lunarPhase = wrapPhase(phase);
+    this.updateMoonLighting();
+    if (this.motionQuery.matches && this.ready) this.render(0);
   }
 
   private localHourToEarthSpin(localHour: number): number {
@@ -559,6 +643,25 @@ export class SolarEngine {
       }
     })();
     return this.marsTexturePromise;
+  }
+
+  private ensureMoonTexture(): Promise<void> {
+    if (this.moonTexturePromise) return this.moonTexturePromise;
+    this.moonTexturePromise = (async () => {
+      try {
+        const moon = await this.loadPlanetTexture('moon-2k');
+        if (this.disposed || !this.moonMaterial) {
+          moon.dispose();
+          return;
+        }
+        this.replaceUniformTexture(this.moonMaterial, 'day', moon);
+        if (this.ready && this.motionQuery.matches) this.render(0);
+      } catch (err) {
+        this.moonTexturePromise = null;
+        console.warn('Background Moon texture preload failed:', err);
+      }
+    })();
+    return this.moonTexturePromise;
   }
 
   private ensureEarth2kTextures(): Promise<void> {
@@ -688,22 +791,27 @@ export class SolarEngine {
       const earthPlaceholderDay = this.trackTexture(createSolidTexture(14, 24, 42, THREE.SRGBColorSpace));
       const earthPlaceholderBlack = this.trackTexture(createSolidTexture(0, 0, 0, THREE.NoColorSpace));
       const marsPlaceholderDay = this.trackTexture(createSolidTexture(96, 48, 34, THREE.SRGBColorSpace));
+      const moonPlaceholderDay = this.trackTexture(createSolidTexture(84, 88, 96, THREE.SRGBColorSpace));
       this.sharedPlaceholders.add(earthPlaceholderDay);
       this.sharedPlaceholders.add(earthPlaceholderBlack);
       this.sharedPlaceholders.add(marsPlaceholderDay);
+      this.sharedPlaceholders.add(moonPlaceholderDay);
 
-      const [earthResult, marsResult] = await Promise.allSettled([
-        this.loadEarth2kBundle(initialIndex === 0),
+      const [earthResult, marsResult, moonResult] = await Promise.allSettled([
+        this.loadEarth2kBundle(initialIndex === 0 || initialIndex === 3),
         initialIndex === 1 ? this.loadPlanetTexture('mars-2k') : null,
+        initialIndex === 3 ? this.loadPlanetTexture('moon-2k') : null,
       ] as const);
       const earthBundle = earthResult.status === 'fulfilled' ? earthResult.value : null;
       const marsTexture = marsResult.status === 'fulfilled' ? marsResult.value : null;
+      const moonTexture = moonResult.status === 'fulfilled' ? moonResult.value : null;
       const earthTextures = [earthBundle?.day, earthBundle?.clouds, earthBundle?.night, earthBundle?.specular];
-      if (this.disposed || earthResult.status === 'rejected' || marsResult.status === 'rejected') {
-        [...earthTextures, marsTexture].forEach(tex => tex?.dispose());
+      if (this.disposed || earthResult.status === 'rejected' || marsResult.status === 'rejected' || moonResult.status === 'rejected') {
+        [...earthTextures, marsTexture, moonTexture].forEach(tex => tex?.dispose());
         if (this.disposed) return;
         if (earthResult.status === 'rejected') throw earthResult.reason;
         if (marsResult.status === 'rejected') throw marsResult.reason;
+        if (moonResult.status === 'rejected') throw moonResult.reason;
       }
 
       const earthDay = earthBundle?.day ?? earthPlaceholderDay;
@@ -730,6 +838,7 @@ export class SolarEngine {
       const earthNight = earthBundle?.night ?? earthPlaceholderBlack;
       const earthSpecular = earthBundle?.specular ?? earthPlaceholderBlack;
       const marsDay = marsTexture ? this.trackTexture(marsTexture) : marsPlaceholderDay;
+      const moonDay = moonTexture ? this.trackTexture(moonTexture) : moonPlaceholderDay;
 
       const surfaceBase = new THREE.ShaderMaterial({
         uniforms: {
@@ -768,49 +877,74 @@ export class SolarEngine {
       this.geometries.push(sphereGeom);
 
       const dayTextures = [earthDay, marsDay];
+      this.worldGroups = [];
       this.globes = this.worlds.map((world, idx) => {
-        const material = surfaceBase.clone();
-        // 显式共享 light 与 cloudShift，避免 ShaderMaterial.clone() 深拷贝断联
-        material.uniforms.light = this.lightUniform;
-        material.uniforms.cloudShift = this.cloudShiftUniform;
-        material.uniforms.day.value = dayTextures[idx] ?? earthPlaceholderBlack;
-        material.uniforms.isEarth.value = world.key === 'earth';
-        material.uniforms.rim.value.setHex(world.rim);
-
-        if (world.key === 'earth') {
-          // ShaderMaterial.clone() also clones texture uniforms, so bind the warmed maps after cloning.
-          material.uniforms.clouds.value = earthClouds;
-          material.uniforms.night.value = earthNight;
-          material.uniforms.specular.value = earthSpecular;
-          this.earthMaterial = material;
-        } else if (world.key === 'mars') {
-          this.marsMaterial = material;
-        } else {
-          material.fragmentShader = URANUS_SURFACE_FRAGMENT_SHADER;
-          material.uniforms.rimGain = this.uranusRimGain;
-        }
-
-        const haloScale = world.key === 'earth' ? 1.043 : world.key === 'uranus' ? 1.035 : 1.028;
-        const air = atmosphereBase.clone();
-        air.uniforms.light = this.lightUniform;
-        air.uniforms.rim.value.setHex(world.rim);
-        air.uniforms.surfaceRatio.value = 1 / haloScale;
-        if (world.key === 'uranus') air.uniforms.rimGain = this.uranusRimGain;
-
-        this.materials.push(material, air);
-
-        const globe = new THREE.Mesh(sphereGeom, material);
-        const halo = new THREE.Mesh(sphereGeom, air);
-        halo.scale.setScalar(haloScale);
-
         const group = new THREE.Group();
-        group.add(globe, halo);
         group.position.set(world.x, world.y, world.z);
         group.scale.setScalar(world.radius);
-        globe.rotation.set(0, world.spin, world.tilt, 'ZXY');
-        if (world.key === 'uranus') {
-          this.addUranusRings(group, globe, world);
-          this.addUranusMoons(group);
+        this.worldGroups.push(group);
+
+        let globe: THREE.Mesh;
+        if (world.key === 'moon') {
+          const moonMat = new THREE.ShaderMaterial({
+            uniforms: {
+              day: { value: moonDay },
+              light: this.moonLightUniform,
+              earthshine: this.moonEarthshineUniform,
+            },
+            vertexShader: LUNA_VERTEX_SHADER,
+            fragmentShader: LUNA_SURFACE_FRAGMENT_SHADER,
+          });
+          // 显式绑定共享 uniform 引用，避免 ShaderMaterial 构造函数深拷贝断联
+          moonMat.uniforms.day.value = moonDay;
+          moonMat.uniforms.light = this.moonLightUniform;
+          moonMat.uniforms.earthshine = this.moonEarthshineUniform;
+          this.moonMaterial = moonMat;
+          this.materials.push(moonMat);
+          globe = new THREE.Mesh(sphereGeom, moonMat);
+          globe.rotation.set(this.moonPitch, this.moonYaw, world.tilt, 'ZXY');
+          group.add(globe);
+        } else {
+          const material = surfaceBase.clone();
+          // 显式共享 light 与 cloudShift，避免 ShaderMaterial.clone() 深拷贝断联
+          material.uniforms.light = this.lightUniform;
+          material.uniforms.cloudShift = this.cloudShiftUniform;
+          material.uniforms.day.value = dayTextures[idx] ?? earthPlaceholderBlack;
+          material.uniforms.isEarth.value = world.key === 'earth';
+          material.uniforms.rim.value.setHex(world.rim);
+
+          if (world.key === 'earth') {
+            // ShaderMaterial.clone() also clones texture uniforms, so bind the warmed maps after cloning.
+            material.uniforms.clouds.value = earthClouds;
+            material.uniforms.night.value = earthNight;
+            material.uniforms.specular.value = earthSpecular;
+            this.earthMaterial = material;
+          } else if (world.key === 'mars') {
+            this.marsMaterial = material;
+          } else {
+            material.fragmentShader = URANUS_SURFACE_FRAGMENT_SHADER;
+            material.uniforms.rimGain = this.uranusRimGain;
+          }
+
+          const haloScale = world.key === 'earth' ? 1.043 : world.key === 'uranus' ? 1.035 : 1.028;
+          const air = atmosphereBase.clone();
+          air.uniforms.light = this.lightUniform;
+          air.uniforms.rim.value.setHex(world.rim);
+          air.uniforms.surfaceRatio.value = 1 / haloScale;
+          if (world.key === 'uranus') air.uniforms.rimGain = this.uranusRimGain;
+
+          this.materials.push(material, air);
+
+          globe = new THREE.Mesh(sphereGeom, material);
+          const halo = new THREE.Mesh(sphereGeom, air);
+          halo.scale.setScalar(haloScale);
+
+          group.add(globe, halo);
+          globe.rotation.set(0, world.spin, world.tilt, 'ZXY');
+          if (world.key === 'uranus') {
+            this.addUranusRings(group, globe, world);
+            this.addUranusMoons(group);
+          }
         }
         this.scene.add(group);
 
@@ -913,6 +1047,8 @@ export class SolarEngine {
       }
       if (initialIndex === 1) this.marsTexturePromise = Promise.resolve();
       else void this.ensureMarsTexture();
+      if (initialIndex === 3) this.moonTexturePromise = Promise.resolve();
+      else void this.ensureMoonTexture();
     } catch (error) {
       this.callbacks.onError?.(error);
     }
@@ -1051,6 +1187,9 @@ export class SolarEngine {
       this.updateMarsHover(false);
       this.uranusPointer = null;
       this.updateUranusHover(false);
+      this.moonPointer = null;
+      this.updateMoonHover(false);
+      this.updateEarthriseHover(false);
     }
     if (this.motionQuery.matches) this.render(0);
   }
@@ -1069,6 +1208,15 @@ export class SolarEngine {
     if (!this.uranusPointer && this.lastHoverUranus) {
       this.lastHoverUranus = false;
       this.callbacks.onUranusHoverChange?.(false);
+      changed = true;
+    }
+    if (!this.moonPointer && this.lastHoverMoon) {
+      this.lastHoverMoon = false;
+      this.callbacks.onMoonHoverChange?.(false);
+      changed = true;
+    }
+    if (this.lastHoverEarthrise) {
+      this.updateEarthriseHover(false);
       changed = true;
     }
     if (changed && this.motionQuery.matches) this.render(0);
@@ -1123,6 +1271,40 @@ export class SolarEngine {
     if (this.motionQuery.matches) this.render(0);
   }
 
+  private isPointerOverMoon(x: number, y: number): boolean {
+    return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'moon' &&
+      this.destination === 3 && this.routeFrom === this.routeTo && this.hitsGlobe(3, x, y);
+  }
+
+  isPointerOverEarthrise(x: number, y: number): boolean {
+    return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'moon' &&
+      !this.detailMode && this.detailPosition < 0.05 &&
+      this.destination === 3 && this.routeFrom === this.routeTo &&
+      !this.hitsGlobe(3, x, y) && this.hitsGlobe(0, x, y);
+  }
+
+  private updateMoonHover(hover: boolean): void {
+    if (hover === this.lastHoverMoon) return;
+    this.lastHoverMoon = hover;
+    this.callbacks.onMoonHoverChange?.(hover);
+    if (this.motionQuery.matches) this.render(0);
+  }
+
+  private updateEarthriseHover(hover: boolean): void {
+    if (hover === this.lastHoverEarthrise) return;
+    this.lastHoverEarthrise = hover;
+    this.callbacks.onEarthriseHoverChange?.(hover);
+  }
+
+  handleMoonPointerDown(x: number, y: number): boolean {
+    if (!this.isPointerOverMoon(x, y)) return false;
+    this.moonPointer = { x, y, lastX: x, lastY: y, dragged: false };
+    this.updateMoonHover(true);
+    this.updateEarthriseHover(false);
+    if (this.motionQuery.matches) this.render(0);
+    return true;
+  }
+
   handleUranusPointerDown(x: number, y: number): boolean {
     if (!this.isPointerOverUranus(x, y)) return false;
     this.uranusPointer = { x, y, lastX: x, dragged: false };
@@ -1141,6 +1323,25 @@ export class SolarEngine {
   }
 
   handlePointerMove(clientX: number, clientY: number, isOverUi: boolean): void {
+    const moonPtr = this.moonPointer;
+    if (moonPtr) {
+      const wasDragging = moonPtr.dragged;
+      moonPtr.dragged ||= Math.hypot(clientX - moonPtr.x, clientY - moonPtr.y) >= 5;
+      if (moonPtr.dragged) {
+        const dx = clientX - (wasDragging ? moonPtr.lastX : moonPtr.x);
+        const dy = clientY - (wasDragging ? moonPtr.lastY : moonPtr.y);
+        this.moonYaw += dx * 0.0095;
+        this.moonPitch = clamp(this.moonPitch + dy * 0.0065, -0.52, 0.52);
+        const moonGlobe = this.globes[3];
+        if (moonGlobe) {
+          moonGlobe.rotation.set(this.moonPitch, this.moonYaw, this.worlds[3].tilt, 'ZXY');
+        }
+        if (this.motionQuery.matches) this.render(0);
+      }
+      moonPtr.lastX = clientX;
+      moonPtr.lastY = clientY;
+      return;
+    }
     const pointer = this.uranusPointer;
     if (pointer) {
       const wasDragging = pointer.dragged;
@@ -1155,6 +1356,9 @@ export class SolarEngine {
       return;
     }
     this.updateUranusHover(!isOverUi && this.isPointerOverUranus(clientX, clientY));
+    const overMoon = !isOverUi && this.isPointerOverMoon(clientX, clientY);
+    this.updateMoonHover(overMoon);
+    this.updateEarthriseHover(!isOverUi && !overMoon && this.isPointerOverEarthrise(clientX, clientY));
     if (!this.draggingEarth) {
       const over = !isOverUi && this.isPointerOverEarth(clientX, clientY);
       if (over !== this.lastHoverEarth) {
@@ -1182,6 +1386,18 @@ export class SolarEngine {
   }
 
   handlePointerUp(clientX?: number, clientY?: number): boolean {
+    const moonPtr = this.moonPointer;
+    if (moonPtr) {
+      this.moonPointer = null;
+      if (clientX !== undefined && clientY !== undefined &&
+          !moonPtr.dragged && Math.hypot(clientX - moonPtr.x, clientY - moonPtr.y) < 5 &&
+          this.isPointerOverMoon(clientX, clientY)) {
+        this.callbacks.onPlanetClick?.();
+      }
+      const stillOver = clientX !== undefined && clientY !== undefined && this.isPointerOverMoon(clientX, clientY);
+      this.updateMoonHover(stillOver);
+      return true;
+    }
     const pointer = this.uranusPointer;
     if (pointer) {
       this.uranusPointer = null;
@@ -1336,6 +1552,9 @@ export class SolarEngine {
     const nextIdx = sceneIndex[target];
     this.uranusPointer = null;
     this.updateUranusHover(false);
+    this.moonPointer = null;
+    this.updateMoonHover(false);
+    this.updateEarthriseHover(false);
     if (nextIdx !== 1) {
       this.updateMarsHover(false);
     }
@@ -1346,8 +1565,9 @@ export class SolarEngine {
     }
     if (nextIdx === 1) {
       void this.ensureMarsTexture();
-    } else if (nextIdx === 0) {
+    } else if (nextIdx === 0 || nextIdx === 3) {
       void this.ensureEarth2kTextures();
+      if (nextIdx === 3) void this.ensureMoonTexture();
     }
     const immediate = Boolean(options.immediate || this.motionQuery.matches);
 
@@ -1383,6 +1603,7 @@ export class SolarEngine {
         fov: this.camera.fov,
         marsBlend: this.currentMarsBlend,
         uranusBlend: this.currentUranusBlend,
+        moonBlend: this.currentMoonBlend,
         spacePan: this.currentSpacePan,
         au: this.currentAu,
       } : null;
@@ -1442,25 +1663,34 @@ export class SolarEngine {
     const world = this.worlds[worldIdx];
     const earth = worldIdx === 0;
     const uranus = worldIdx === 2;
-    // 仅对已支持双态的星球应用 detail 偏移，防止跨星飞行时残留 detailPosition 拽偏地球/火星
-    const d = uranus ? detail : 0;
+    const moon = worldIdx === 3;
+    // 仅对已支持双态的星球（天王星 / 月球）应用 detail 偏移，防止跨星飞行时残留 detailPosition 拽偏地球/火星
+    const d = (uranus || moon) ? detail : 0;
     const desktopZoom = earth
       ? Math.min(1.16, 0.74 * aspect)
       : uranus
         ? Math.min(0.43, 0.30 * aspect)
-        : Math.min(1.02, 0.68 * aspect);
+        : moon
+          ? Math.min(0.68, 0.44 * aspect)
+          : Math.min(1.02, 0.68 * aspect);
     const coverZoom = compact
       ? uranus
         ? Math.min(0.28, aspect * 0.56)
-        : Math.min(0.62, 1.14 * aspect)
+        : moon
+          ? Math.min(0.46, aspect * 0.88)
+          : Math.min(0.62, 1.14 * aspect)
       : desktopZoom;
-    const detailZoom = compact ? Math.min(0.235, aspect * 0.47) : 0.55;
+    const detailZoom = compact
+      ? (moon ? Math.min(0.30, aspect * 0.58) : Math.min(0.235, aspect * 0.47))
+      : (moon ? 0.52 : 0.55);
     const zoom = lerp(coverZoom, detailZoom, d);
     const frame = world.radius / zoom;
-    const coverX = compact ? (uranus ? 0.0 : 0.17) : earth ? 0.78 : uranus ? 0.41 : 0.72;
-    const coverY = compact ? (uranus ? -0.58 : -0.29) : earth ? 0.27 : uranus ? 0.02 : 0.11;
-    const offset = lerp(coverX, compact ? 0 : -0.82, d) * aspect;
-    const offsetY = lerp(coverY, compact ? -0.63 : 0.02, d);
+    const coverX = compact ? (uranus || moon ? 0.0 : 0.17) : earth ? 0.78 : uranus ? 0.41 : moon ? 0.45 : 0.72;
+    const coverY = compact ? (uranus ? -0.58 : moon ? -0.44 : -0.29) : earth ? 0.27 : uranus ? 0.02 : moon ? -0.02 : 0.11;
+    const detailX = compact ? 0 : (moon ? -0.64 : -0.82);
+    const detailY = compact ? (moon ? -0.58 : -0.63) : 0.02;
+    const offset = lerp(coverX, detailX, d) * aspect;
+    const offsetY = lerp(coverY, detailY, d);
     const dist = frame / Math.tan(THREE.MathUtils.degToRad(this.baseFov / 2));
     const pos = new THREE.Vector3(
       world.x - offset * frame,
@@ -1479,7 +1709,9 @@ export class SolarEngine {
     to.z -= 0.6;
     const control = this.routeFrom === 2 || this.routeTo === 2
       ? from.clone().lerp(to, 0.5).add(new THREE.Vector3(0, -2.5, 2.8))
-      : new THREE.Vector3(0.2, -2.5, -2.2);
+      : this.routeFrom === 3 || this.routeTo === 3
+        ? from.clone().lerp(to, 0.5).add(new THREE.Vector3(-1.4, -0.9, 0.8))
+        : new THREE.Vector3(0.2, -2.5, -2.2);
     const curve = new THREE.QuadraticBezierCurve3(from, control, to);
     const position = this.pathGeometry.getAttribute('position');
     for (let i = 0; i <= this.pathSegments; i++) {
@@ -1562,9 +1794,23 @@ export class SolarEngine {
     const detail = this.detailTransition;
     detail.elapsed = Math.min(0.85, detail.elapsed + dt);
     this.detailPosition = lerp(detail.from, Number(this.detailMode), smootherstep(detail.elapsed, 0, 0.85));
-    this.updateUranusDetailMotion(dt, !flying && this.logicalWorld === 'uranus', compact);
+    this.updateUranusDetailMotion(
+      dt,
+      !flying && (this.logicalWorld === 'uranus' || this.logicalWorld === 'moon'),
+      compact,
+    );
     const earthDock = this.getDockPose(0, compact, aspect);
     const marsDock = this.getDockPose(1, compact, aspect);
+    const moonDock = this.getDockPose(3, compact, aspect);
+
+    // Keep distant Mars & Uranus out of the cislunar Earthrise backdrop while docked on Luna or transferring Earth <-> Luna.
+    const cislunarView =
+      (this.routeFrom === 3 && this.routeTo === 3) ||
+      (this.routeFrom === 0 && this.routeTo === 3) ||
+      (this.routeFrom === 3 && this.routeTo === 0);
+    if (this.worldGroups[1]) this.worldGroups[1].visible = !cislunarView;
+    if (this.worldGroups[2]) this.worldGroups[2].visible = !cislunarView;
+    if (this.worldGroups[3]) this.worldGroups[3].visible = this.routeFrom === 3 || this.routeTo === 3;
 
     const s = flying ? this.easeFlight(this.flightU) : 1;
     const fromMars = this.launch?.marsBlend ?? Number(this.routeFrom === 1);
@@ -1573,6 +1819,9 @@ export class SolarEngine {
     const fromUranus = this.launch?.uranusBlend ?? Number(this.routeFrom === 2);
     const toUranus = Number(this.routeTo === 2);
     const uranusBlend = lerp(fromUranus, toUranus, s);
+    const fromMoon = this.launch?.moonBlend ?? Number(this.routeFrom === 3);
+    const toMoon = Number(this.routeTo === 3);
+    const moonBlend = lerp(fromMoon, toMoon, s);
     const fromPan = this.launch?.spacePan ?? worldSpacePan[this.routeFrom];
     const toPan = worldSpacePan[this.routeTo];
     const spacePan = lerp(fromPan, toPan, s);
@@ -1608,7 +1857,7 @@ export class SolarEngine {
           marsWorld.z,
         ), dive);
       }
-      if (this.destination === 2) {
+      if (this.destination === 2 || this.destination === 3) {
         // Move the camera and its target together, keeping the rim and ring in the same plane.
         const worldPerPixel = (2 * dock.frame / window.innerHeight) * this.detailPosition;
         const x = -3.6 * worldPerPixel * this.detailDrift.x;
@@ -1618,6 +1867,40 @@ export class SolarEngine {
         this.lookTarget.x += x;
         this.lookTarget.y += y;
       }
+    } else if (!this.launch && this.routeFrom === 0 && this.routeTo === 3 && !this.detailMode) {
+      const cp1 = new THREE.Vector3(
+        earthDock.pos.x - 1.15,
+        earthDock.pos.y - 0.85,
+        earthDock.pos.z + 4.9,
+      );
+      const cp2 = new THREE.Vector3(
+        moonDock.pos.x - 1.45,
+        moonDock.pos.y - 0.45,
+        moonDock.pos.z - 3.6,
+      );
+      evalCubic(earthDock.pos, cp1, cp2, moonDock.pos, s, this.camPos);
+
+      const lookS = this.easeFlight(clamp(this.flightU * 1.06, 0, 1));
+      const lcp1 = new THREE.Vector3(earthDock.target.x + 0.25, earthDock.target.y - 0.45, home.z + 2.8);
+      const lcp2 = new THREE.Vector3(moonDock.target.x + 0.15, moonDock.target.y + 0.25, this.worlds[3].z - 2.6);
+      evalCubic(earthDock.target, lcp1, lcp2, moonDock.target, lookS, this.lookTarget);
+    } else if (!this.launch && this.routeFrom === 3 && this.routeTo === 0 && !this.detailMode) {
+      const cp1 = new THREE.Vector3(
+        moonDock.pos.x - 1.65,
+        moonDock.pos.y + 0.65,
+        moonDock.pos.z - 4.1,
+      );
+      const cp2 = new THREE.Vector3(
+        earthDock.pos.x - 0.85,
+        earthDock.pos.y + 0.4,
+        earthDock.pos.z + 5.2,
+      );
+      evalCubic(moonDock.pos, cp1, cp2, earthDock.pos, s, this.camPos);
+
+      const lookS = this.easeFlight(clamp(this.flightU * 1.08, 0, 1));
+      const lcp1 = new THREE.Vector3(moonDock.target.x - 0.3, moonDock.target.y + 0.5, this.worlds[3].z - 3.4);
+      const lcp2 = new THREE.Vector3(earthDock.target.x + 0.2, earthDock.target.y, home.z + 1.8);
+      evalCubic(moonDock.target, lcp1, lcp2, earthDock.target, lookS, this.lookTarget);
     } else if (!this.launch && this.routeFrom === 0 && this.routeTo === 1 && !this.detailMode) {
       const cp1 = new THREE.Vector3(
         home.x - 1.5,
@@ -1791,6 +2074,10 @@ export class SolarEngine {
           .copy(this.streakColorEarth)
           .lerp(this.streakColorMars, marsBlend)
           .lerp(this.streakColorUranus, uranusBlend);
+        if (this.routeFrom === 3 || this.routeTo === 3) {
+          const moonWeight = this.routeTo === 3 ? s : 1 - s;
+          this.streakHeadColor.lerp(this.streakColorMoon, moonWeight * 0.85);
+        }
         const posAttr = this.streakGeom.attributes.position as THREE.BufferAttribute;
         const colAttr = this.streakGeom.attributes.color as THREE.BufferAttribute;
         const arr = posAttr.array as Float32Array;
@@ -1831,6 +2118,7 @@ export class SolarEngine {
     this.currentAu = au;
     this.currentMarsBlend = marsBlend;
     this.currentUranusBlend = uranusBlend;
+    this.currentMoonBlend = moonBlend;
     this.currentSpacePan = spacePan;
     if (flying) this.railPosition = lerp(this.railFrom, this.railTo, s);
     if (this.logicalWorld === 'uranus' && !this.satellitesPaused) this.satelliteElapsed += dt;
@@ -1843,6 +2131,16 @@ export class SolarEngine {
       this.uranusMoonOrbitMat.opacity += (targetOrbitOpacity - this.uranusMoonOrbitMat.opacity) * k;
     }
     if (this.uranusMoonsGroup.visible) this.updateUranusMoons(true);
+
+    const showMoonBeacons =
+      !compact &&
+      !flying &&
+      this.logicalWorld === 'moon' &&
+      this.destination === 3 &&
+      !this.detailMode &&
+      this.detailPosition < 0.001 &&
+      !this.dragInteractiveBlocked;
+    this.updateMoonBeacons(showMoonBeacons);
 
     const activeHour = wrapHour(
       this.solarMode === 'manual' ? this.targetSolarHour : this.smoothSolarHour,
@@ -1878,6 +2176,7 @@ export class SolarEngine {
     const getDockedHeading = (idx: SceneIndex): number => {
       if (idx === 0) return wrap360(facingLongitude);
       if (idx === 1) return wrap360(THREE.MathUtils.radToDeg(this.globes[1]?.rotation.y ?? this.worlds[1].spin));
+      if (idx === 3) return wrap360(THREE.MathUtils.radToDeg(this.moonYaw + Math.PI / 2) + 180);
       return wrap360(THREE.MathUtils.radToDeg(this.uranusSpinAngle));
     };
 
@@ -1904,7 +2203,7 @@ export class SolarEngine {
     const headingDeg = this.currentHeadingDeg;
 
     const bearings: HudBearing[] = BEARING_META.map((meta, index) => {
-      const idx = index as SceneIndex;
+      const idx = index as 0 | 1 | 2;
       let offsetDeg: number;
       if (!flying) {
         offsetDeg = DOCK_BEARING_OFFSETS[this.destination][idx];
@@ -1922,6 +2221,8 @@ export class SolarEngine {
             clamp(camRel * 0.12, -7, 7) * Math.sin(Math.PI * s);
         } else if (idx === this.routeFrom) {
           offsetDeg = lerp(0, endOff, smootherstep(s, 0.38, 1));
+        } else if (this.routeFrom === 3 || this.routeTo === 3) {
+          offsetDeg = lerp(startOff, endOff, s);
         } else {
           // Sweep the non-endpoint planet around the rear hemisphere so it never collides with target chevron
           const backDelta = startOff < 0 ? (endOff - 360) - startOff : (endOff + 360) - startOff;
@@ -1946,6 +2247,8 @@ export class SolarEngine {
         lockedIndex = 1;
       } else if (this.logicalWorld === 'uranus' && this.destination === 2 && this.lastHoverUranus && !this.uranusPointer) {
         lockedIndex = 2;
+      } else if (this.logicalWorld === 'moon' && this.destination === 3 && this.lastHoverMoon && !this.moonPointer) {
+        lockedIndex = 3;
       }
 
       if (lockedIndex !== null) {
@@ -1976,6 +2279,7 @@ export class SolarEngine {
       flying,
       marsBlend,
       uranusBlend,
+      moonBlend,
       spacePan,
       flightVelocity,
       marsVelocity,
@@ -2004,7 +2308,7 @@ export class SolarEngine {
       sky.cursor.value.copy(this.skyCursor);
       sky.pan.value = spacePan;
       sky.surge.value = warpFactor;
-      sky.tint.value.set(marsBlend, uranusBlend);
+      sky.tint.value.set(marsBlend, uranusBlend, moonBlend);
       if (this.orbiterSunLight) {
         this.orbiterSunLight.position.copy(this.ringSunDirection).multiplyScalar(6);
       }
@@ -2117,6 +2421,66 @@ export class SolarEngine {
       };
     });
     this.callbacks.onUranusSatellites(points);
+  }
+
+  private updateMoonBeacons(visible: boolean): void {
+    if (!this.callbacks.onMoonBeacons) return;
+    const globe = this.globes[3];
+    if (!visible || !globe) {
+      if (this.lastMoonBeaconsSent) {
+        this.lastMoonBeaconsSent = false;
+        this.callbacks.onMoonBeacons([]);
+      }
+      return;
+    }
+
+    const world = this.worlds[3];
+    this.camera.updateMatrixWorld();
+    globe.updateWorldMatrix(true, false);
+    this.moonNormalMatrix.getNormalMatrix(globe.matrixWorld);
+    this.moonScreenCenter.set(world.x, world.y, world.z).project(this.camera);
+    const centerPx = ((this.moonScreenCenter.x + 1) * window.innerWidth) / 2;
+
+    const points: MoonBeaconPoint[] = LUNAR_BEACON_LOCAL.map(({ id, dir }) => {
+      this.moonBeaconWorld.copy(dir).multiplyScalar(1.008).applyMatrix4(globe.matrixWorld);
+      this.moonBeaconNormal.copy(dir).applyMatrix3(this.moonNormalMatrix).normalize();
+      this.moonBeaconCamDir.subVectors(this.camera.position, this.moonBeaconWorld).normalize();
+      const facing = this.moonBeaconNormal.dot(this.moonBeaconCamDir);
+      const opacity = smoothstep(facing, 0.14, 0.42);
+
+      const projected = this.moonBeaconWorld.project(this.camera);
+      const px = ((projected.x + 1) * window.innerWidth) / 2;
+      const py = ((1 - projected.y) * window.innerHeight) / 2;
+
+      const naturalSide: 'left' | 'right' = px >= centerPx ? 'right' : 'left';
+      const side: 'left' | 'right' =
+        naturalSide === 'right' && px > window.innerWidth - 230
+          ? 'left'
+          : naturalSide === 'left' && px < 440
+            ? 'right'
+            : naturalSide;
+
+      const onScreen =
+        opacity > 0.02 &&
+        projected.z > -1 &&
+        projected.z < 1 &&
+        px > 180 &&
+        px < window.innerWidth - 24 &&
+        py > 68 &&
+        py < window.innerHeight - 96;
+
+      return {
+        id,
+        x: px,
+        y: py,
+        side,
+        visible: onScreen,
+        opacity,
+      };
+    });
+
+    this.lastMoonBeaconsSent = true;
+    this.callbacks.onMoonBeacons(points);
   }
 
   dispose(): void {

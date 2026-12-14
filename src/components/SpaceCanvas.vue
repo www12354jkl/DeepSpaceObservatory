@@ -2,12 +2,20 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { CometField, type CometKind } from '@/scene/CometField';
-import { SolarEngine, type MarsSurfacePhase, type ScreenPoint, type TimelinePoint } from '@/scene/SolarEngine';
+import {
+  SolarEngine,
+  type MarsSurfacePhase,
+  type MoonBeaconPoint,
+  type ScreenPoint,
+  type TimelinePoint,
+} from '@/scene/SolarEngine';
 import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { WorldKey } from '@/config/worlds';
 import { MARS_SURFACE_PATH, type MarsTargetId } from '@/data/marsProjects';
+import { LUNAR_LABS, lunarLabHashPath } from '@/data/lunarLabs';
 import { useFlight } from '@/composables/useFlight';
 import { useSolarClock } from '@/composables/useSolarClock';
+import { useLunarPhase } from '@/composables/useLunarPhase';
 import { useOrbitalView } from '@/composables/useOrbitalView';
 import { useUranusTimeline } from '@/composables/useUranusTimeline';
 import { useHud } from '@/composables/useHud';
@@ -35,6 +43,7 @@ const marsDustRef = ref<HTMLDivElement | null>(null);
 const marsPhase = ref<MarsSurfacePhase>('orbit');
 const marsSkyVisible = ref(false);
 let marsTap: { id: number; x: number; y: number } | null = null;
+let earthriseTap: { id: number; x: number; y: number } | null = null;
 let departureAfterAscent: WorldKey | null = null;
 
 const {
@@ -52,16 +61,30 @@ const {
   setEarthDragState,
 } = useFlight();
 const { registerBridge, syncFromEngine, notifyInteraction } = useSolarClock();
+const { registerLunarBridge } = useLunarPhase();
 const { toggleDetail } = useOrbitalView();
 const { selectedMilestone, selectMilestone } = useUranusTimeline();
 const { hudMode, publishHudFrame, setHudPointer } = useHud();
 const isHudClean = computed(() => hudMode.value === 'clean');
 const satellitePoints = ref<ScreenPoint[]>([]);
 const timelinePoints = ref<TimelinePoint[]>([]);
+const moonBeaconPoints = ref<MoonBeaconPoint[]>([]);
 const uranusHovered = ref(false);
+const moonHovered = ref(false);
+const earthriseHovered = ref(false);
 const showUranusOverlay = computed(() => currentWorld.value === 'uranus' &&
   sceneReady.value && !isFlying.value && !isStarMapOpen.value);
+const showMoonOverlay = computed(() => currentWorld.value === 'moon' &&
+  sceneReady.value && !isFlying.value && !isStarMapOpen.value);
 let uranusPointerId: number | null = null;
+let moonPointerId: number | null = null;
+
+const moonBeaconItems = computed(() =>
+  moonBeaconPoints.value.map((pt, index) => ({
+    ...pt,
+    lab: LUNAR_LABS[index]!,
+  })),
+);
 
 const accentStars = [
   { x: 14, y: 19, size: 2, period: 7.4, delay: -5.7, drift: 0 },
@@ -111,6 +134,7 @@ let engine: SolarEngine | null = null;
 let cometField: CometField | null = null;
 let previousTint = -1;
 let previousUranusTint = -1;
+let previousMoonTint = -1;
 let previousRailPosition = '';
 let isDraggingEarth = false;
 let previousPointer: { x: number; y: number; time: number } | undefined;
@@ -327,7 +351,7 @@ function handleResize() {
   engine?.resize(window.innerWidth, window.innerHeight);
 }
 
-const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, .dossier, dialog';
+const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, .lunar-ctrl, .dossier, .lab-chamber, dialog';
 
 function pauseSatellites(paused: boolean) {
   engine?.setSatellitesPaused(paused || isStarMapOpen.value);
@@ -337,9 +361,18 @@ function handlePointerDown(event: PointerEvent) {
   if (event.button !== 0 || !engine || marsPhase.value !== 'orbit') return;
   const target = event.target as HTMLElement | null;
   if (target?.closest(UI_SELECTOR)) return;
-  if (uranusPointerId !== null) return;
+  if (uranusPointerId !== null || moonPointerId !== null) return;
   if (engine.isPointerOverMars(event.clientX, event.clientY)) {
     marsTap = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    return;
+  }
+  if (engine.handleMoonPointerDown(event.clientX, event.clientY)) {
+    moonPointerId = event.pointerId;
+    document.documentElement.dataset.moonPointer = 'active';
+    return;
+  }
+  if (engine.isPointerOverEarthrise(event.clientX, event.clientY)) {
+    earthriseTap = { id: event.pointerId, x: event.clientX, y: event.clientY };
     return;
   }
   if (engine.handleUranusPointerDown(event.clientX, event.clientY)) {
@@ -407,12 +440,13 @@ function handlePointerMove(event: PointerEvent) {
   }
   if (marsPhase.value !== 'orbit') return;
   if (uranusPointerId !== null && event.pointerId !== uranusPointerId) return;
+  if (moonPointerId !== null && event.pointerId !== moonPointerId) return;
   if (
     event.pointerType === 'mouse' &&
     pointerMotion.matches &&
     !isStarMapOpen.value &&
     !isFlying.value &&
-    !isDraggingEarth && uranusPointerId === null
+    !isDraggingEarth && uranusPointerId === null && moonPointerId === null
   ) {
     updatePointerStars(event);
   }
@@ -425,6 +459,7 @@ function handlePointerMove(event: PointerEvent) {
 
 function resetPointerDrift() {
   marsTap = null;
+  earthriseTap = null;
   setHudPointer(0, 0);
   engine?.clearHover();
   engine?.setUranusDetailPointer();
@@ -450,6 +485,23 @@ function handlePointerUp(event: PointerEvent) {
     }
     return;
   }
+  if (earthriseTap?.id === event.pointerId) {
+    const tap = earthriseTap;
+    earthriseTap = null;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest(UI_SELECTOR) && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) < 7 &&
+        engine?.isPointerOverEarthrise(event.clientX, event.clientY)) {
+      void router.push('/');
+    }
+    return;
+  }
+  if (moonPointerId === event.pointerId) {
+    moonPointerId = null;
+    engine?.handlePointerUp(event.clientX, event.clientY);
+    if (moonHovered.value) document.documentElement.dataset.moonPointer = 'ready';
+    else delete document.documentElement.dataset.moonPointer;
+    return;
+  }
   if (uranusPointerId === event.pointerId) {
     uranusPointerId = null;
     engine?.handlePointerUp(event.clientX, event.clientY);
@@ -465,6 +517,13 @@ function handlePointerUp(event: PointerEvent) {
 
 function handlePointerCancel(event: PointerEvent) {
   if (marsTap?.id === event.pointerId) marsTap = null;
+  if (earthriseTap?.id === event.pointerId) earthriseTap = null;
+  if (moonPointerId === event.pointerId) {
+    moonPointerId = null;
+    engine?.handlePointerUp();
+    delete document.documentElement.dataset.moonPointer;
+    return;
+  }
   if (uranusPointerId === event.pointerId) {
     uranusPointerId = null;
     engine?.handlePointerUp();
@@ -532,6 +591,10 @@ onMounted(() => {
         document.documentElement.style.setProperty('--uranus-progress', t.uranusBlend.toFixed(4));
         previousUranusTint = t.uranusBlend;
       }
+      if (t.moonBlend !== previousMoonTint && (!t.flying || Math.abs(t.moonBlend - previousMoonTint) > 0.0005)) {
+        document.documentElement.style.setProperty('--moon-progress', t.moonBlend.toFixed(4));
+        previousMoonTint = t.moonBlend;
+      }
       updateBackgroundInertia(t.spacePan, t.flightVelocity);
       const railPosition = t.railPosition.toFixed(4);
       if (railPosition !== previousRailPosition) {
@@ -581,11 +644,28 @@ onMounted(() => {
       if (hovering) document.documentElement.dataset.uranusPointer = 'ready';
       else delete document.documentElement.dataset.uranusPointer;
     },
+    onMoonHoverChange: (hovering) => {
+      moonHovered.value = hovering;
+      if (moonPointerId !== null) return;
+      if (hovering) document.documentElement.dataset.moonPointer = 'ready';
+      else delete document.documentElement.dataset.moonPointer;
+    },
+    onEarthriseHoverChange: (hovering) => {
+      earthriseHovered.value = hovering;
+      document.documentElement.toggleAttribute('data-earthrise-pointer', hovering);
+    },
     onPlanetClick: toggleDetail,
     onUranusSatellites: (points) => {
       if (window.innerWidth > 760 && showUranusOverlay.value) satellitePoints.value = points;
     },
     onUranusTimeline: (points) => { timelinePoints.value = points; },
+    onMoonBeacons: (points) => {
+      if (window.innerWidth > 760 && showMoonOverlay.value && !isDetailView.value) {
+        moonBeaconPoints.value = points;
+      } else if (moonBeaconPoints.value.length) {
+        moonBeaconPoints.value = [];
+      }
+    },
     onMarsTargets: (points) => emit('marsTargets', points),
     onMarsTerminalQuad: (quad) => emit('marsTerminalQuad', quad),
     onMarsPhase: (phase, surface, dust) => {
@@ -610,6 +690,9 @@ onMounted(() => {
   registerBridge({
     setManualHour: (hour) => engine?.setSolarHourManual(hour),
     setMode: (mode) => engine?.setSolarMode(mode),
+  });
+  registerLunarBridge({
+    setPhase: (phase) => engine?.setLunarPhase(phase),
   });
 
   engine.setUranusMilestone(selectedMilestone.value);
@@ -637,6 +720,11 @@ watch(currentWorld, (next) => {
   uranusPointerId = null;
   uranusHovered.value = false;
   delete document.documentElement.dataset.uranusPointer;
+  moonPointerId = null;
+  moonHovered.value = false;
+  earthriseHovered.value = false;
+  delete document.documentElement.dataset.moonPointer;
+  delete document.documentElement.dataset.earthrisePointer;
   pauseSatellites(false);
   cometField?.setWorld(next);
   if (engine && marsPhase.value !== 'orbit') {
@@ -667,6 +755,10 @@ watch([showUranusOverlay, isDetailView], ([visible, detail]) => {
   if (!visible || detail) satellitePoints.value = [];
 }, { flush: 'sync' });
 
+watch([showMoonOverlay, isDetailView], ([visible, detail]) => {
+  if (!visible || detail) moonBeaconPoints.value = [];
+}, { flush: 'sync' });
+
 watch(isHudClean, (clean) => {
   if (clean) pauseSatellites(false);
 });
@@ -676,6 +768,9 @@ watch(isStarMapOpen, (open) => {
   if (open) {
     uranusPointerId = null;
     delete document.documentElement.dataset.uranusPointer;
+    moonPointerId = null;
+    delete document.documentElement.dataset.moonPointer;
+    delete document.documentElement.dataset.earthrisePointer;
   }
   pauseSatellites(false);
   if (open) resetPointerDrift();
@@ -714,9 +809,12 @@ onBeforeUnmount(() => {
   cometField?.dispose();
   cometField = null;
   registerBridge(null);
+  registerLunarBridge(null);
   engine?.dispose();
   engine = null;
   delete document.documentElement.dataset.uranusPointer;
+  delete document.documentElement.dataset.moonPointer;
+  delete document.documentElement.dataset.earthrisePointer;
   delete document.documentElement.dataset.marsPointer;
 });
 </script>
@@ -726,6 +824,7 @@ onBeforeUnmount(() => {
     <img class="layer-galaxy" src="/textures/deep-sky.webp" alt="" fetchpriority="high" />
     <div class="layer-galaxy-veil" />
     <div class="layer-galaxy-veil is-uranus" />
+    <div class="layer-galaxy-veil is-moon" />
     <canvas ref="starsCanvasRef" class="layer-stars" />
     <canvas ref="cometCanvasRef" class="layer-comets" />
     <div class="layer-dust"><canvas ref="dustCanvasRef" /></div>
@@ -817,6 +916,58 @@ onBeforeUnmount(() => {
   <Transition name="uranus-overlay">
     <span v-if="showUranusOverlay && !isHudClean && isDetailView && uranusHovered" class="uranus-return-hint" aria-hidden="true">
       Click planet to return
+    </span>
+  </Transition>
+  <Transition name="uranus-overlay">
+    <div
+      v-if="showMoonOverlay && !isDetailView && moonBeaconItems.length"
+      v-show="!isHudClean"
+      class="luna-overlay"
+      :inert="isHudClean"
+      role="group"
+      aria-label="Lunar crater lab stations"
+    >
+      <template v-for="item in moonBeaconItems" :key="item.id">
+        <RouterLink
+          v-if="item.visible"
+          :to="lunarLabHashPath(item.id)"
+          class="luna-beacon"
+          :class="`is-${item.side}`"
+          :style="{
+            left: `${item.x.toFixed(1)}px`,
+            top: `${item.y.toFixed(1)}px`,
+            opacity: item.opacity.toFixed(3),
+          }"
+          :aria-label="`${item.lab.title} · ${item.lab.craterName} (${item.lab.coordLabel})`"
+        >
+          <span class="luna-reticle" aria-hidden="true">
+            <span class="luna-reticle-core" />
+          </span>
+          <span class="luna-leader" aria-hidden="true" />
+          <span class="luna-callout">
+            <span class="luna-coord">{{ item.lab.coordLabel }} · {{ item.lab.craterName }}</span>
+            <strong class="luna-title">{{ item.lab.title }}</strong>
+          </span>
+        </RouterLink>
+      </template>
+    </div>
+  </Transition>
+  <Transition name="uranus-overlay">
+    <span
+      v-if="showMoonOverlay && !isHudClean && !isDetailView && earthriseHovered"
+      class="earthrise-hint"
+      aria-hidden="true"
+    >
+      Click Earth to return home
+    </span>
+  </Transition>
+  <Transition name="uranus-overlay">
+    <span
+      v-if="showMoonOverlay && !isHudClean && isDetailView && moonHovered"
+      class="uranus-return-hint"
+      aria-hidden="true"
+    >
+      Click Moon to return
     </span>
   </Transition>
 </template>
@@ -1013,6 +1164,13 @@ onBeforeUnmount(() => {
     radial-gradient(ellipse at 68% 48%, rgba(44, 120, 134, 0.22), transparent 60%),
     radial-gradient(ellipse at 28% 72%, rgba(12, 38, 52, 0.24), transparent 58%);
   opacity: var(--uranus-progress, 0);
+}
+
+.layer-galaxy-veil.is-moon {
+  background:
+    radial-gradient(ellipse at 64% 48%, rgba(212, 224, 240, 0.14), transparent 58%),
+    radial-gradient(ellipse at 26% 74%, rgba(24, 30, 42, 0.28), transparent 58%);
+  opacity: var(--moon-progress, 0);
 }
 
 .layer-stars,
@@ -1254,9 +1412,134 @@ onBeforeUnmount(() => {
 
 :global(:root[data-uranus-pointer="ready"] body) { cursor: grab; }
 :global(:root[data-uranus-pointer="active"] body) { cursor: grabbing; user-select: none; }
+:global(:root[data-moon-pointer="ready"] body) { cursor: grab; }
+:global(:root[data-moon-pointer="active"] body) { cursor: grabbing; user-select: none; }
+:global(:root[data-earthrise-pointer] body) { cursor: pointer; }
+
+.luna-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.luna-beacon {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  transform: translate(-11px, -50%);
+  pointer-events: auto;
+  text-decoration: none;
+  color: #dce6f4;
+  transition: opacity 180ms ease;
+}
+
+.luna-beacon.is-left {
+  flex-direction: row-reverse;
+  transform: translate(calc(-100% + 11px), -50%);
+}
+
+.luna-reticle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(217, 228, 242, 0.45);
+  background: rgba(6, 11, 20, 0.34);
+  box-shadow: 0 0 10px rgba(217, 228, 242, 0.18);
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.luna-reticle-core {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: #edf4ff;
+  box-shadow: 0 0 8px rgba(217, 228, 242, 0.9);
+}
+
+.luna-leader {
+  width: 22px;
+  height: 1px;
+  flex-shrink: 0;
+  background: linear-gradient(90deg, rgba(217, 228, 242, 0.65), rgba(217, 228, 242, 0.25));
+  transition: width 180ms ease, background-color 180ms ease;
+}
+
+.luna-beacon.is-left .luna-leader {
+  background: linear-gradient(270deg, rgba(217, 228, 242, 0.65), rgba(217, 228, 242, 0.25));
+}
+
+.luna-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(217, 228, 242, 0.18);
+  background: rgba(7, 12, 22, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  text-shadow: 0 1px 10px #04070e;
+  white-space: nowrap;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.luna-beacon.is-left .luna-callout {
+  text-align: right;
+}
+
+.luna-coord {
+  font: 9.5px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(217, 228, 242, 0.68);
+}
+
+.luna-title {
+  font: 500 13px/1.2 var(--font-ui);
+  letter-spacing: 0.015em;
+  color: #f1f6ff;
+}
+
+.luna-beacon:is(:hover, :focus-visible) .luna-reticle {
+  border-color: #f0f7ff;
+  box-shadow: 0 0 16px rgba(217, 228, 242, 0.62);
+  transform: scale(1.1);
+}
+
+.luna-beacon:is(:hover, :focus-visible) .luna-leader {
+  width: 28px;
+}
+
+.luna-beacon:is(:hover, :focus-visible) .luna-callout {
+  border-color: rgba(217, 228, 242, 0.52);
+  background: rgba(11, 18, 32, 0.82);
+  box-shadow: 0 8px 22px rgba(2, 5, 12, 0.55);
+}
+
+.earthrise-hint {
+  position: fixed;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(116, 206, 255, 0.34);
+  background: rgba(6, 12, 24, 0.72);
+  color: #a8d9ff;
+  font: italic 12.5px/1.3 var(--font-ui);
+  pointer-events: none;
+  text-shadow: 0 1px 10px #04070e;
+}
 
 @media (max-width: 760px) {
-  .uranus-satellite, .uranus-return-hint { display: none; }
+  .uranus-satellite, .uranus-return-hint, .luna-overlay, .earthrise-hint { display: none; }
   .uranus-tilt {
     top: 66px;
     right: var(--gutter);

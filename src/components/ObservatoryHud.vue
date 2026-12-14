@@ -4,8 +4,10 @@ import { WORLDS, type WorldKey } from '@/config/worlds';
 import { useFlight } from '@/composables/useFlight';
 import { useHud, type HudBearing, type HudFrameTelemetry } from '@/composables/useHud';
 import { useSolarClock } from '@/composables/useSolarClock';
+import { useLunarPhase } from '@/composables/useLunarPhase';
 
 type TrackedPlanetKey = 'earth' | 'mars' | 'uranus';
+type LockablePlanetKey = TrackedPlanetKey | 'moon';
 
 const WORLD_GLYPHS: Record<WorldKey, string> = {
   earth: '♁',
@@ -144,6 +146,7 @@ const PITCH_RUNGS = [-52, -40, -28, -16, 16, 28, 40, 52].map((y, idx) => ({
 const { currentWorld, isFlying, isDetailView, isStarMapOpen } = useFlight();
 const { hudMode, fps, subscribeHudFrame } = useHud();
 const { meridianLabel, facingPhase } = useSolarClock();
+const { phaseName: lunarPhaseName, illumination: lunarIllumination } = useLunarPhase();
 
 const isHidden = computed(() => isStarMapOpen.value || hudMode.value === 'clean');
 const isTactical = computed(() => hudMode.value === 'tactical');
@@ -313,7 +316,7 @@ watch(hudMode, () => {
   triggerScanPulse();
 });
 
-function updateLockCalloutText(key: TrackedPlanetKey) {
+function updateLockCalloutText(key: LockablePlanetKey) {
   let title = '';
   let metric = '';
   let action = '';
@@ -321,6 +324,10 @@ function updateLockCalloutText(key: TrackedPlanetKey) {
     title = 'LOCK · EARTH';
     metric = `1.00 AU · ${meridianLabel.value} ${facingPhase.value.toUpperCase()}`;
     action = 'DRAG TO ROTATE';
+  } else if (key === 'moon') {
+    title = 'LOCK · LUNA';
+    metric = `384,400 KM · ${lunarPhaseName.value.toUpperCase()} ${lunarIllumination.value}%`;
+    action = isDetailView.value ? 'CLICK TO RETURN' : 'DRAG TO SPIN · CLICK LAB';
   } else if (key === 'mars') {
     title = 'LOCK · MARS';
     metric = '1.52 AU · SURFACE OUTPOST';
@@ -380,11 +387,9 @@ function handleHudFrame(frame: HudFrameTelemetry) {
     // Hide the current world's own marker so only other destinations appear
     const activeWorld = currentWorld.value;
     const hiddenBearingKey: TrackedPlanetKey | null =
-      activeWorld === 'moon'
-        ? 'earth'
-        : activeWorld === 'earth' || activeWorld === 'mars' || activeWorld === 'uranus'
-          ? activeWorld
-          : null;
+      activeWorld === 'earth' || activeWorld === 'mars' || activeWorld === 'uranus'
+        ? activeWorld
+        : null;
 
     const bearings = frame.bearings.length > 0 ? frame.bearings : DEFAULT_BEARINGS;
     for (const b of bearings) {

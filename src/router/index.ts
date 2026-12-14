@@ -6,6 +6,7 @@ import MarsNotesView from '@/views/MarsNotesView.vue';
 import SaturnTokensView from '@/views/SaturnTokensView.vue';
 import UranusAboutView from '@/views/UranusAboutView.vue';
 import { MARS_ORBIT_PATH, MARS_README_PATH, MARS_SURFACE_PATH } from '@/data/marsProjects';
+import { LUNAR_LAB_PATH } from '@/data/lunarLabs';
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -28,7 +29,13 @@ const routes: RouteRecordRaw[] = [
     path: '/moon',
     name: 'moon',
     component: MoonLabView,
-    meta: { world: 'moon', title: 'Luna · Lab — Deep Space Observatory' },
+    meta: { world: 'moon', detail: false, detailPath: LUNAR_LAB_PATH, title: 'Luna · Lab — Deep Space Observatory' },
+  },
+  {
+    path: LUNAR_LAB_PATH,
+    name: 'moon-lab',
+    component: MoonLabView,
+    meta: { world: 'moon', detail: true, detailPath: LUNAR_LAB_PATH, title: 'Luna · Lab Chamber — Deep Space Observatory' },
   },
   {
     path: MARS_ORBIT_PATH,

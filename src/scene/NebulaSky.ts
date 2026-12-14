@@ -13,7 +13,7 @@ export function createNebulaSky(texture: THREE.Texture, earth: THREE.Vector3) {
       pan: { value: 0 },
       surge: { value: 0 },
       cursor: { value: new THREE.Vector2() },
-      tint: { value: new THREE.Vector2() },
+      tint: { value: new THREE.Vector3() },
       earth: { value: earth },
     },
     vertexShader: `
@@ -44,7 +44,8 @@ export function createNebulaSky(texture: THREE.Texture, earth: THREE.Vector3) {
       varying vec3 sunrise;
       uniform sampler2D gas;
       uniform float clock, aspect, pan, surge;
-      uniform vec2 cursor, tint;
+      uniform vec2 cursor;
+      uniform vec3 tint;
 
       void main() {
         vec2 p = (screen - .5) * min(vec2(aspect / 1.6, 1.6 / aspect), vec2(1.));
@@ -57,6 +58,11 @@ export function createNebulaSky(texture: THREE.Texture, earth: THREE.Vector3) {
         vec3 light = clouds * vec3(.83, .87, 1.) + mist.b * vec3(.015,.16,.18);
         light = mix(light, light.bgr * vec3(1., .56, .38), tint.x * .72);
         light = mix(light, light.b * vec3(.29,.86,.96), tint.y * .66);
+        // Cool moonlit silver-white nebula mist for Luna orbit
+        float silverLum = dot(clouds, vec3(.26, .48, .36)) + mist.b * .20;
+        vec3 silverMist = vec3(.86, .90, .96) * pow(max(silverLum, 0.), 1.12) * .88
+          + vec3(.62, .68, .78) * mist.r * .14;
+        light = mix(light, silverMist, tint.z * .94);
         float shade = smoothstep(.18, .51, screen.x + .33 * abs(screen.y - .55));
         float gain = mix(.22, .61, shade) * mix(.57, 1., smoothstep(.55, 1.2, aspect));
         gain *= .16 + .84 * smoothstep(.08, .34, screen.y);

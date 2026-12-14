@@ -7,6 +7,7 @@ import TopBar from '@/components/TopBar.vue';
 import ObservatoryHud from '@/components/ObservatoryHud.vue';
 import OrbitalRail from '@/components/OrbitalRail.vue';
 import SolarClockControl from '@/components/SolarClockControl.vue';
+import LunarPhaseControl from '@/components/LunarPhaseControl.vue';
 import StarMapDialog from '@/components/StarMapDialog.vue';
 import ArrivalBanner from '@/components/ArrivalBanner.vue';
 import EarthHomeView from '@/views/EarthHomeView.vue';
@@ -152,7 +153,7 @@ const plateLocationText = computed(() =>
 
 const plateCatalogText = computed(() => {
   if (isFlying.value) return `${transitAu.value.toFixed(2)} AU`;
-  if (activeWorldMeta.value.key === 'moon') return 'EARTH SATELLITE';
+  if (activeWorldMeta.value.key === 'moon') return '384,400 KM';
   return `${activeWorldMeta.value.au.toFixed(2)} AU`;
 });
 </script>
@@ -213,6 +214,7 @@ const plateCatalogText = computed(() => {
     </Transition>
     <OrbitalRail v-show="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || isHudClean" />
     <SolarClockControl :show-orbit-ui="showOrbitUi" class="shell-fg" :inert="isHudClean" />
+    <LunarPhaseControl :show-orbit-ui="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || isHudClean" />
 
     <footer v-show="showOrbitUi" class="site-footer shell-fg detail-hide" :inert="showDetail || isHudClean">
       <span>
@@ -238,7 +240,8 @@ const plateCatalogText = computed(() => {
   padding: 24px var(--gutter) 22px;
 }
 
-:global(:root[data-planet="uranus"]) .page-shell { touch-action: pan-y; }
+:global(:root[data-planet="uranus"]) .page-shell,
+:global(:root[data-planet="moon"]) .page-shell { touch-action: pan-y; }
 
 .page-shell[data-earth-drag="ready"] {
   cursor: grab;
@@ -262,6 +265,7 @@ const plateCatalogText = computed(() => {
 .page-shell.is-hud-clean:not(.is-map-open) > .orbit-detail,
 .page-shell.is-hud-clean:not(.is-map-open) > .rail-wrap,
 .page-shell.is-hud-clean:not(.is-map-open) > .solar-ctrl,
+.page-shell.is-hud-clean:not(.is-map-open) > .lunar-ctrl,
 .page-shell.is-hud-clean:not(.is-map-open) > .mars-surface,
 .page-shell.is-hud-clean:not(.is-map-open) > footer.site-footer {
   opacity: 0 !important;

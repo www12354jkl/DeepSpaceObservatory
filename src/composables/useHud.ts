@@ -11,7 +11,7 @@ export interface HudBearing {
 }
 
 export interface HudLockedPlanet {
-  key: 'earth' | 'mars' | 'uranus';
+  key: 'earth' | 'moon' | 'mars' | 'uranus';
   x: number;
   y: number;
   radiusPx: number;
