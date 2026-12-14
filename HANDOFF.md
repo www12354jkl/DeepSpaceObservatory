@@ -11,7 +11,7 @@
 ## 各世界模块现状
 
 - **Earth（`/`）**：完成。2K→4K 分级贴图、1× 真实天文钟与时间滑块、海洋高光、日出眩光、近地金箔轨道器、蓝紫流动星云。
-- **Luna · Lab（`/moon`、`/moon/lab`）**：完成。实拍 2K 月球、3D 蔚蓝地出（可点击返航）、清冷银白星云、实时朔望月相仪、3 处真实环形山 3D 信标、左移银灰玻璃实验舱（当前内置轻量 SVG 参数滑块占位原型）。
+- **Luna · Lab（`/moon`、`/moon/lab`）**：完成轨道精修与 STN-02 近景演示。2K 首屏 + 4K NASA LRO/LOLA 月色与高程阴影、绕月真地出（可点击返航）、收暗银白星云、惯性拖拽与环月科学探测器 `LunarSurvey`、实时朔望月相仪；STN-02（`/moon/lab#slingshot`）已接入哥白尼 3D 近景（采用 `copernicus-banana-b-dramatic.jpg`）与双曲线引力弹弓演示，STN-01/03 保留左移银灰玻璃实验舱。
 - **Mars（`/mars`、`/mars/surface`、`/mars/readme`、`/mars/:slug`）**：完成。轨道精选笔记、3D 地表着陆前哨站、分层崖壁/车辙/岩块、双路径引线标注、四角 `matrix3d` 终端展开与交互式 SVG 项目拓扑。
 - **Uranus（`/uranus`、`/uranus/profile`）**：完成。97.77° 竖直冰环、3 颗莎士比亚外链冰卫星、左移个人履历与星环时间轴。
 - **Saturn（`/saturn`）**：待建。当前 `src/views/SaturnTokensView.vue` 为静态占位页。
@@ -41,3 +41,12 @@ pnpm dev
 
 1. 启动 **Saturn · Tokens（`/saturn`）**：先与用户确认土星环带视角及 Token 观测统计的视觉概念，再接入 `SolarEngine` 第 5 个场景节点（`SceneIndex` 扩展至 `4`）。
 2. 或按用户需求深化 **Luna · Lab** 3 个实验站的完整互动沙盒。
+
+### 2026-12-14 · Codex 月球精修补充
+月面光影、地出、环月探测器、暗面闪光、镜头漂移和惯性拖动已完成，详见 PROGRESS.md 和 DECISIONS.md。载人飞船暂缓。下一步为测绘 HUD 与月面近景，见 PLAN.md。当前实验舱仍沿用左移布局。
+
+### 2026-12-14 · Codex · 月面近景首个演示
+从 /moon 点击 Gravity Slingshot Sandbox 或直接访问 /moon/lab#slingshot。该站点已单独接入近景与参数演示，01、03 仍使用原实验舱。实施边界与测试见 DECISIONS.md、PROGRESS.md。完整测绘信标 HUD 仍待后续设计。
+
+### 2026-12-14 · Antigravity · Bug 修复与当前主贴图确认
+已修复 `SolarEngine.ts` 中 `this.crater?.dispose()` 错位引发的卸载显存泄漏/跨星误销毁，以及 `SpaceCanvas.vue` 中 `setPointerCapture` 异常兜底。STN-02 当前正式底图为 `concepts/lunar-survey/copernicus-banana-b-dramatic.jpg`，原 `public/textures/copernicus-study.webp` 与 `concepts/lunar-survey/compare.html` 保留作对照页使用。

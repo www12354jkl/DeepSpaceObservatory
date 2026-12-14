@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { CopernicusScene } from './CopernicusScene';
+import { LunarSurvey } from './LunarSurvey';
 import { createNebulaSky, createOrbiter } from './NebulaSky';
 import type { WorldKey } from '@/config/worlds';
 import type { MarsTargetId } from '@/data/marsProjects';
@@ -69,6 +71,7 @@ export interface SolarEngineCallbacks {
   onPlanetClick?: () => void;
   onUranusSatellites?: (points: ScreenPoint[]) => void;
   onUranusTimeline?: (points: TimelinePoint[]) => void;
+  onSurveyZoom?: (progress: number) => void;
   onMoonBeacons?: (points: MoonBeaconPoint[]) => void;
   onMarsTargets?: (points: MarsTargetPoint[]) => void;
   onMarsTerminalQuad?: (quad: MarsTerminalQuad) => void;
@@ -336,9 +339,14 @@ export class SolarEngine {
   // Rotate u = 0.5 prime meridian (+X) to face the camera (+Z) so the familiar near side faces us.
   private moonYaw = -Math.PI / 2;
   private moonPitch = 0;
+  private readonly moonTarget = new THREE.Vector2(this.moonYaw, 0);
+  private readonly moonVelocity = new THREE.Vector2();
+  private lunarDrift = 0;
+  private lunarTime = 0;
+  private survey?: LunarSurvey;
   private lastHoverMoon = false;
   private lastHoverEarthrise = false;
-  private moonPointer: { x: number; y: number; lastX: number; lastY: number; dragged: boolean } | null = null;
+  private moonPointer: { x: number; y: number; lastX: number; lastY: number; time: number; dragged: boolean; braking: boolean } | null = null;
   private readonly moonBeaconWorld = new THREE.Vector3();
   private readonly moonBeaconNormal = new THREE.Vector3();
   private readonly moonBeaconCamDir = new THREE.Vector3();
@@ -398,6 +406,12 @@ export class SolarEngine {
   private marsMaterial: THREE.ShaderMaterial | null = null;
   private moonMaterial: THREE.ShaderMaterial | null = null;
   private marsTexturePromise: Promise<void> | null = null;
+  private readonly lunarPivot = new THREE.Vector3();
+  private readonly lunarOrbit = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly earthHaloGain = { value: 1 };
+  private earthHalo?: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
+  private moonUpgradePending = false;
+  private moonUpgradeTimer: number | null = null;
   private moonTexturePromise: Promise<void> | null = null;
   private earth2kPromise: Promise<void> | null = null;
   private earth4kScheduled = false;
@@ -436,6 +450,13 @@ export class SolarEngine {
   private currentSpacePan = 0;
   private detailMode = false;
   private detailPosition = 0;
+  private crater?: CopernicusScene;
+  private surveyRequested = false;
+  private surveyZoom = 0;
+  private readonly surveyDirection = new THREE.Vector3();
+  private readonly surveyRotation = new THREE.Quaternion();
+  private readonly surveyAim = new THREE.Quaternion();
+  private readonly surveySite = LUNAR_BEACON_LOCAL.find(site => site.id === 'slingshot')!.dir;
   private detailTransition = { from: 0, elapsed: 0.85 };
 
   // 地球 1× 真实天文钟状态
@@ -523,11 +544,9 @@ export class SolarEngine {
 
   private updateMoonLighting(): void {
     const angle = this.lunarPhase * Math.PI * 2;
-    const elev = 0.16;
-    const cosE = Math.cos(elev);
-    this.moonLightUniform.value
-      .set(Math.sin(angle) * cosE, Math.sin(elev), -Math.cos(angle) * cosE)
-      .normalize();
+    // Phase is measured around the observer, with a small roll of the lunar poles.
+    this.moonLightUniform.value.set(Math.sin(angle) * Math.cos(0.11),
+      Math.sin(angle) * Math.sin(0.11), -Math.cos(angle));
     // Maximum Earthshine near New Moon (angle ~ 0), gentler near Full Moon (angle ~ PI)
     this.moonEarthshineUniform.value = 0.28 + 0.62 * (0.5 + 0.5 * Math.cos(angle));
   }
@@ -565,7 +584,7 @@ export class SolarEngine {
 
   private replaceUniformTexture(
     material: THREE.ShaderMaterial,
-    uniformKey: 'day' | 'clouds' | 'night' | 'specular',
+    uniformKey: 'heightMap' | 'day' | 'clouds' | 'night' | 'specular',
     nextTex: THREE.Texture,
   ): void {
     const prev = material.uniforms[uniformKey]?.value as THREE.Texture | undefined;
@@ -655,6 +674,7 @@ export class SolarEngine {
           return;
         }
         this.replaceUniformTexture(this.moonMaterial, 'day', moon);
+        this.scheduleMoonUpgrade();
         if (this.ready && this.motionQuery.matches) this.render(0);
       } catch (err) {
         this.moonTexturePromise = null;
@@ -662,6 +682,42 @@ export class SolarEngine {
       }
     })();
     return this.moonTexturePromise;
+  }
+
+  // Preserve the 2K fallback during flight. Upload one map at a time after docking.
+  private scheduleMoonUpgrade(): void {
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (this.disposed || !this.moonMaterial || this.moonUpgradePending || this.moonUpgradeTimer !== null ||
+        this.routeFrom !== 3 || this.routeTo !== 3 || conn?.saveData ||
+        !this.renderer || this.renderer.capabilities.maxTextureSize < 4096) return;
+    const uniforms = this.moonMaterial.uniforms;
+    if (this.sharedPlaceholders.has(uniforms.day.value)) return;
+    const key = uniforms.day.value.image.width < 4096 ? 'day' : 'heightMap';
+    if (key === 'heightMap' && uniforms.heightMap.value.image.width > 1) return;
+    this.moonUpgradeTimer = window.setTimeout(async () => {
+      this.moonUpgradeTimer = null;
+      if (this.disposed || this.routeFrom !== 3 || this.routeTo !== 3) return;
+      this.moonUpgradePending = true;
+      let texture: THREE.Texture | undefined;
+      try {
+        texture = await (key === 'day' ? this.loadPlanetTexture('moon-4k') :
+          this.loadPlanetTexture('moon-height-4k', THREE.NoColorSpace));
+        if (this.disposed || !this.renderer || !this.moonMaterial || this.routeFrom !== 3 || this.routeTo !== 3) {
+          texture.dispose();
+          return;
+        }
+        this.renderer.initTexture(texture);
+        this.replaceUniformTexture(this.moonMaterial, key, texture);
+        texture = undefined;
+        if (this.motionQuery.matches) this.render(0);
+      } catch {
+        texture?.dispose();
+        return; // An optional layer can be retried on the next visit.
+      } finally {
+        this.moonUpgradePending = false;
+      }
+      this.scheduleMoonUpgrade();
+    }, key === 'day' ? 450 : 160);
   }
 
   private ensureEarth2kTextures(): Promise<void> {
@@ -822,11 +878,18 @@ export class SolarEngine {
       gas.wrapT = THREE.MirroredRepeatWrapping;
       this.sky = createNebulaSky(gas, this.worldPosition(this.worlds[0]));
       this.orbiter = createOrbiter();
-      this.orbiter.traverse(part => {
-        if (!(part instanceof THREE.Mesh)) return;
-        if (!this.geometries.includes(part.geometry)) this.geometries.push(part.geometry);
-        if (!this.materials.includes(part.material)) this.materials.push(part.material);
-      });
+      this.survey = new LunarSurvey();
+      const lunarWorld = this.worlds[3];
+      this.survey.group.position.set(lunarWorld.x, lunarWorld.y, lunarWorld.z);
+      this.survey.group.scale.setScalar(lunarWorld.radius);
+      this.scene.add(this.survey.group);
+      for (const model of [this.orbiter, this.survey.group]) {
+        model.traverse(part => {
+          if (!(part instanceof THREE.Mesh)) return;
+          if (!this.geometries.includes(part.geometry)) this.geometries.push(part.geometry);
+          if (!this.materials.includes(part.material)) this.materials.push(part.material);
+        });
+      }
       const sunlight = new THREE.DirectionalLight(0xffe4c0, 3.8);
       sunlight.position.set(-2, 3, 1);
       this.orbiterSunLight = sunlight;
@@ -889,6 +952,7 @@ export class SolarEngine {
           const moonMat = new THREE.ShaderMaterial({
             uniforms: {
               day: { value: moonDay },
+              heightMap: { value: this.trackTexture(createSolidTexture(128, 128, 128, THREE.NoColorSpace)) },
               light: this.moonLightUniform,
               earthshine: this.moonEarthshineUniform,
             },
@@ -929,6 +993,7 @@ export class SolarEngine {
           const haloScale = world.key === 'earth' ? 1.043 : world.key === 'uranus' ? 1.035 : 1.028;
           const air = atmosphereBase.clone();
           air.uniforms.light = this.lightUniform;
+          if (world.key === 'earth') air.uniforms.rimGain = this.earthHaloGain;
           air.uniforms.rim.value.setHex(world.rim);
           air.uniforms.surfaceRatio.value = 1 / haloScale;
           if (world.key === 'uranus') air.uniforms.rimGain = this.uranusRimGain;
@@ -938,6 +1003,7 @@ export class SolarEngine {
           globe = new THREE.Mesh(sphereGeom, material);
           const halo = new THREE.Mesh(sphereGeom, air);
           halo.scale.setScalar(haloScale);
+          if (world.key === 'earth') this.earthHalo = halo;
 
           group.add(globe, halo);
           globe.rotation.set(0, world.spin, world.tilt, 'ZXY');
@@ -1049,6 +1115,7 @@ export class SolarEngine {
       else void this.ensureMarsTexture();
       if (initialIndex === 3) this.moonTexturePromise = Promise.resolve();
       else void this.ensureMoonTexture();
+      this.scheduleMoonUpgrade();
     } catch (error) {
       this.callbacks.onError?.(error);
     }
@@ -1147,9 +1214,46 @@ export class SolarEngine {
     group.add(this.uranusMoonsGroup);
   }
 
+  setSurvey(active: boolean) {
+    this.surveyRequested = active;
+    if (active) {
+      this.stopMoonSpin();
+      this.updateMoonHover(false);
+      this.crater ??= new CopernicusScene(() => {
+        if (this.ready && !this.disposed && this.motionQuery.matches) this.render(0);
+      });
+    }
+    if (this.ready && this.motionQuery.matches) this.render(0);
+  }
+
+  private updateSurvey(dt: number, docked: boolean) {
+    const goal = this.surveyRequested && docked ? (this.crater?.ready ? 1 : .48) : 0;
+    const previous = this.surveyZoom;
+    const immediate = !docked || this.motionQuery.matches;
+    this.surveyZoom = immediate ? goal : goal > previous
+      ? Math.min(goal, previous + dt / 1.65) : Math.max(goal, previous - dt / 1.24);
+    if (previous !== this.surveyZoom) this.callbacks.onSurveyZoom?.(this.surveyZoom);
+  }
+
+  private focusSurveySite() {
+    const center = this.worldGroups[3].position;
+    const radius = this.worlds[3].radius;
+    const site = this.surveyDirection.copy(this.surveySite).applyQuaternion(this.globes[3].quaternion);
+    const offset = this.camPos.sub(center);
+    const distance = offset.length();
+    const align = smootherstep(this.surveyZoom, 0, .49);
+    this.surveyRotation.setFromUnitVectors(offset.normalize(), site);
+    this.surveyAim.identity().slerp(this.surveyRotation, align);
+    offset.applyQuaternion(this.surveyAim);
+    const approach = smootherstep(this.surveyZoom, .09, .64);
+    offset.multiplyScalar(lerp(distance, radius * 1.31, approach)).add(center);
+    this.lookTarget.lerp(center, align);
+  }
+
   setDetailMode(detail: boolean, immediate = false): void {
     if (detail === this.detailMode && !immediate) return;
     this.detailMode = detail;
+    this.stopMoonSpin();
     if (!detail) this.detailPointer.set(0, 0);
     this.detailTransition = { from: this.detailPosition, elapsed: 0 };
     if (immediate || this.motionQuery.matches) {
@@ -1187,7 +1291,7 @@ export class SolarEngine {
       this.updateMarsHover(false);
       this.uranusPointer = null;
       this.updateUranusHover(false);
-      this.moonPointer = null;
+      this.stopMoonSpin();
       this.updateMoonHover(false);
       this.updateEarthriseHover(false);
     }
@@ -1272,13 +1376,14 @@ export class SolarEngine {
   }
 
   private isPointerOverMoon(x: number, y: number): boolean {
+    if (this.surveyRequested || this.surveyZoom > 0) return false;
     return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'moon' &&
       this.destination === 3 && this.routeFrom === this.routeTo && this.hitsGlobe(3, x, y);
   }
 
   isPointerOverEarthrise(x: number, y: number): boolean {
     return this.ready && !this.dragInteractiveBlocked && this.logicalWorld === 'moon' &&
-      !this.detailMode && this.detailPosition < 0.05 &&
+      !this.surveyZoom && !this.detailMode && this.detailPosition < 0.05 &&
       this.destination === 3 && this.routeFrom === this.routeTo &&
       !this.hitsGlobe(3, x, y) && this.hitsGlobe(0, x, y);
   }
@@ -1296,9 +1401,37 @@ export class SolarEngine {
     this.callbacks.onEarthriseHoverChange?.(hover);
   }
 
-  handleMoonPointerDown(x: number, y: number): boolean {
+  private stopMoonSpin(): void {
+    this.moonPointer = null;
+    this.moonVelocity.set(0, 0);
+    this.moonTarget.set(this.moonYaw, this.moonPitch);
+  }
+
+  private updateMoonSpin(dt: number): void {
+    const v = this.moonVelocity;
+    const target = this.moonTarget;
+    if (!this.moonPointer && v.lengthSq() > 0) {
+      // Integrate exponential friction exactly, independent of refresh rate.
+      const decay = Math.exp(-3.15 * dt);
+      target.addScaledVector(v, (1 - decay) / 3.15);
+      v.multiplyScalar(decay);
+      if (Math.abs(target.y) >= .52) {
+        target.y = clamp(target.y, -.52, .52);
+        v.y = 0;
+      }
+      if (v.lengthSq() < .0001) v.set(0, 0);
+    }
+    const follow = this.motionQuery.matches ? 1 : 1 - Math.exp(-42 * dt);
+    this.moonYaw = lerp(this.moonYaw, target.x, follow);
+    this.moonPitch = lerp(this.moonPitch, target.y, follow);
+    this.globes[3].rotation.set(this.moonPitch, this.moonYaw, this.worlds[3].tilt, 'ZXY');
+  }
+
+  handleMoonPointerDown(x: number, y: number, time = performance.now()): boolean {
     if (!this.isPointerOverMoon(x, y)) return false;
-    this.moonPointer = { x, y, lastX: x, lastY: y, dragged: false };
+    const braking = this.moonVelocity.lengthSq() > 0;
+    this.stopMoonSpin();
+    this.moonPointer = { x, y, lastX: x, lastY: y, time, dragged: false, braking };
     this.updateMoonHover(true);
     this.updateEarthriseHover(false);
     if (this.motionQuery.matches) this.render(0);
@@ -1322,7 +1455,7 @@ export class SolarEngine {
     return true;
   }
 
-  handlePointerMove(clientX: number, clientY: number, isOverUi: boolean): void {
+  handlePointerMove(clientX: number, clientY: number, isOverUi: boolean, time = performance.now()): void {
     const moonPtr = this.moonPointer;
     if (moonPtr) {
       const wasDragging = moonPtr.dragged;
@@ -1330,12 +1463,18 @@ export class SolarEngine {
       if (moonPtr.dragged) {
         const dx = clientX - (wasDragging ? moonPtr.lastX : moonPtr.x);
         const dy = clientY - (wasDragging ? moonPtr.lastY : moonPtr.y);
-        this.moonYaw += dx * 0.0095;
-        this.moonPitch = clamp(this.moonPitch + dy * 0.0065, -0.52, 0.52);
-        const moonGlobe = this.globes[3];
-        if (moonGlobe) {
-          moonGlobe.rotation.set(this.moonPitch, this.moonYaw, this.worlds[3].tilt, 'ZXY');
-        }
+        const seconds = clamp((time - moonPtr.time) / 1000, .004, .1);
+        const radius = this.worlds[3].radius * window.innerHeight /
+          (2 * this.camera.position.distanceTo(this.worldGroups[3].position) * Math.tan(this.camera.fov * Math.PI / 360));
+        const scale = 1 / Math.max(90, radius);
+        const nextPitch = clamp(this.moonTarget.y + dy * scale, -.52, .52);
+        const weight = 1 - Math.exp(-seconds / .045);
+        this.moonVelocity.x = lerp(this.moonVelocity.x, dx * scale / seconds, weight);
+        this.moonVelocity.y = lerp(this.moonVelocity.y, (nextPitch - this.moonTarget.y) / seconds, weight);
+        this.moonVelocity.clampLength(0, 5);
+        this.moonTarget.x += dx * scale;
+        this.moonTarget.y = nextPitch;
+        moonPtr.time = time;
         if (this.motionQuery.matches) this.render(0);
       }
       moonPtr.lastX = clientX;
@@ -1385,11 +1524,17 @@ export class SolarEngine {
     }
   }
 
-  handlePointerUp(clientX?: number, clientY?: number): boolean {
+  handlePointerUp(clientX?: number, clientY?: number, time = performance.now()): boolean {
     const moonPtr = this.moonPointer;
     if (moonPtr) {
       this.moonPointer = null;
-      if (clientX !== undefined && clientY !== undefined &&
+      if (clientX === undefined || this.motionQuery.matches) this.stopMoonSpin();
+      else {
+        // Pausing before release means placing the globe, not throwing it.
+        this.moonVelocity.multiplyScalar(1 - smoothstep(time - moonPtr.time, 24, 110));
+        if (this.moonVelocity.length() < .07) this.moonVelocity.set(0, 0);
+      }
+      if (!moonPtr.braking && clientX !== undefined && clientY !== undefined &&
           !moonPtr.dragged && Math.hypot(clientX - moonPtr.x, clientY - moonPtr.y) < 5 &&
           this.isPointerOverMoon(clientX, clientY)) {
         this.callbacks.onPlanetClick?.();
@@ -1552,7 +1697,7 @@ export class SolarEngine {
     const nextIdx = sceneIndex[target];
     this.uranusPointer = null;
     this.updateUranusHover(false);
-    this.moonPointer = null;
+    this.stopMoonSpin();
     this.updateMoonHover(false);
     this.updateEarthriseHover(false);
     if (nextIdx !== 1) {
@@ -1630,6 +1775,7 @@ export class SolarEngine {
     this.flightRate = 0;
     this.launch = null;
     this.railPosition = railIndex[this.logicalWorld];
+    this.scheduleMoonUpgrade();
   }
 
   private completeFlight(dt: number): void {
@@ -1671,23 +1817,23 @@ export class SolarEngine {
       : uranus
         ? Math.min(0.43, 0.30 * aspect)
         : moon
-          ? Math.min(0.68, 0.44 * aspect)
+          ? Math.min(0.70, 0.44 * aspect)
           : Math.min(1.02, 0.68 * aspect);
     const coverZoom = compact
       ? uranus
         ? Math.min(0.28, aspect * 0.56)
         : moon
-          ? Math.min(0.46, aspect * 0.88)
+          ? Math.min(0.395, aspect * 0.74)
           : Math.min(0.62, 1.14 * aspect)
       : desktopZoom;
     const detailZoom = compact
       ? (moon ? Math.min(0.30, aspect * 0.58) : Math.min(0.235, aspect * 0.47))
-      : (moon ? 0.52 : 0.55);
+      : (moon ? Math.min(0.52, aspect * .34) : 0.55);
     const zoom = lerp(coverZoom, detailZoom, d);
     const frame = world.radius / zoom;
     const coverX = compact ? (uranus || moon ? 0.0 : 0.17) : earth ? 0.78 : uranus ? 0.41 : moon ? 0.45 : 0.72;
     const coverY = compact ? (uranus ? -0.58 : moon ? -0.44 : -0.29) : earth ? 0.27 : uranus ? 0.02 : moon ? -0.02 : 0.11;
-    const detailX = compact ? 0 : (moon ? -0.64 : -0.82);
+    const detailX = compact ? 0 : (moon ? -0.55 : -0.82);
     const detailY = compact ? (moon ? -0.58 : -0.63) : 0.02;
     const offset = lerp(coverX, detailX, d) * aspect;
     const offsetY = lerp(coverY, detailY, d);
@@ -1791,6 +1937,7 @@ export class SolarEngine {
     const marsWorld = this.worlds[1];
     const fromWorld = this.worlds[this.routeFrom];
     const toWorld = this.worlds[this.routeTo];
+    this.updateSurvey(dt, !flying && this.destination === 3);
     const detail = this.detailTransition;
     detail.elapsed = Math.min(0.85, detail.elapsed + dt);
     this.detailPosition = lerp(detail.from, Number(this.detailMode), smootherstep(detail.elapsed, 0, 0.85));
@@ -1874,9 +2021,9 @@ export class SolarEngine {
         earthDock.pos.z + 4.9,
       );
       const cp2 = new THREE.Vector3(
-        moonDock.pos.x - 1.45,
-        moonDock.pos.y - 0.45,
-        moonDock.pos.z - 3.6,
+        moonDock.pos.x - 1.05,
+        moonDock.pos.y + 0.55,
+        moonDock.pos.z - 2.9,
       );
       evalCubic(earthDock.pos, cp1, cp2, moonDock.pos, s, this.camPos);
 
@@ -1958,6 +2105,50 @@ export class SolarEngine {
       }
     }
 
+    // Orbit the camera and aim point together about Luna. The far Earth
+    // moves by parallax while the near disc stays anchored in the layout.
+    const earthrise = smootherstep(moonBlend, 0.46, 0.96);
+    this.worldGroups[0].scale.setScalar(home.radius * (1 - earthrise * (compact ? 0.58 : 0.36)));
+    this.earthHaloGain.value = 1 + 1.45 * earthrise;
+    if (this.earthHalo) {
+      const scale = 1.043 + .072 * earthrise;
+      this.earthHalo.scale.setScalar(scale);
+      this.earthHalo.material.uniforms.surfaceRatio.value = 1 / scale;
+    }
+    if (earthrise > 0) {
+      const moon = this.worlds[3];
+      const pivot = this.lunarPivot.set(moon.x, moon.y, moon.z);
+      const yaw = compact ? -aspect * 0.32 : lerp(-0.035, -0.135 * aspect, this.detailPosition);
+      const pitch = compact ? lerp(-0.082, -0.055, this.detailPosition) : lerp(-0.046, -0.114, this.detailPosition);
+      // A redirected flight already starts at the transformed camera pose.
+      const dockWeight = this.launch ? (this.routeTo === 3 ? s : 0) : earthrise;
+      const arrival = this.routeFrom === 0 && this.routeTo === 3 && !this.launch && flying
+        ? smootherstep(this.flightU, .39, .65) * (1 - smootherstep(this.flightU, .65, .99)) : 0;
+      const orbit = this.lunarOrbit.set(
+        pitch * dockWeight + (compact ? .08 : .24) * arrival,
+        yaw * dockWeight + (compact ? .17 : .30) * arrival, 0,
+      );
+      this.camPos.sub(pivot).applyEuler(orbit).add(pivot);
+      this.lookTarget.sub(pivot).applyEuler(orbit).add(pivot);
+    }
+
+    const atMoon = !flying && this.destination === 3;
+    const animateLuna = atMoon && !this.motionQuery.matches && !this.dragInteractiveBlocked;
+    if (animateLuna) this.lunarTime += dt;
+    if (!atMoon || this.motionQuery.matches) this.lunarDrift = 0;
+    else {
+      const idle = animateLuna && !this.surveyZoom && !this.moonPointer && !this.detailMode && this.moonVelocity.lengthSq() < .01;
+      this.lunarDrift = lerp(this.lunarDrift, Number(idle), 1 - Math.exp(-dt * 1.6));
+      const drift = this.lunarDrift * moonDock.frame * (compact ? .006 : .012);
+      const x = drift * Math.sin(this.lunarTime * .16);
+      const y = drift * .7 * Math.sin(this.lunarTime * .21);
+      this.camPos.x += x;
+      this.lookTarget.x += x;
+      this.camPos.y += y;
+      this.lookTarget.y += y;
+    }
+
+    if (this.surveyZoom > 0) this.focusSurveySite();
     if (this.hasInitializedCam && dt > 0.0001) {
       this.camVelocity.subVectors(this.camPos, this.prevCamPos).divideScalar(dt);
     } else {
@@ -2053,7 +2244,9 @@ export class SolarEngine {
       }
       const dist = this.camera.position.distanceTo(sprite.position);
       const farGlow = smoothstep(dist, world.radius * 8.2, world.radius * 13.0);
-      const opacity = farGlow * 0.62 * Math.sin(Math.PI * clamp(this.flightU, 0, 1));
+      // The screen-space flare bypasses depth testing. Fade it before lunar occultation.
+      const flareVisibility = world === home ? 1 - earthrise : 1;
+      const opacity = flareVisibility * farGlow * 0.62 * Math.sin(Math.PI * clamp(this.flightU, 0, 1));
       sprite.visible = opacity > 0.01;
       if (sprite.visible) {
         sprite.material.opacity = opacity;
@@ -2132,7 +2325,8 @@ export class SolarEngine {
     }
     if (this.uranusMoonsGroup.visible) this.updateUranusMoons(true);
 
-    const showMoonBeacons =
+    if (this.destination === 3) this.updateMoonSpin(dt);
+    const showMoonBeacons = this.surveyZoom === 0 &&
       !compact &&
       !flying &&
       this.logicalWorld === 'moon' &&
@@ -2314,16 +2508,25 @@ export class SolarEngine {
       }
       if (this.orbiter) {
         const angle = sky.clock.value * .038 + .08;
-        const radius = 1.28;
+        const radius = 1.28 * this.worldGroups[0].scale.x;
         const along = radius * Math.sin(angle);
         const inclination = .50;
         this.orbiter.position.set(home.x - radius * Math.cos(angle), home.y + Math.sin(inclination) * along,
           home.z + Math.cos(inclination) * along);
         this.orbiter.rotation.set(.27, angle * .8, -.24 + .08 * Math.sin(angle));
-        this.orbiter.scale.setScalar(compact ? .052 : .078);
+        this.orbiter.scale.setScalar((compact ? .052 : .078) * this.worldGroups[0].scale.x);
       }
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.survey) {
+      const fade = (1 - smoothstep(this.surveyZoom, 0, .23)) * (1 - this.detailPosition) * (flying ? smoothstep(moonBlend, .98, 1) : Number(atMoon));
+      this.survey.group.visible = fade > .01;
+      if (this.survey.group.visible) {
+        this.survey.update(this.lunarTime, this.globes[3], this.worldGroups[0], this.camera,
+          this.moonLightUniform.value, animateLuna && fade > .99, fade);
+      }
+    }
+    if (!this.crater?.coversOrbit(this.surveyZoom)) this.renderer.render(this.scene, this.camera);
+    this.crater?.render(this.renderer, aspect, this.surveyZoom);
   }
 
   private updateUranusDetailMotion(dt: number, docked: boolean, compact: boolean): void {
@@ -2496,9 +2699,12 @@ export class SolarEngine {
     }
     this.motionQuery.removeEventListener('change', this.handleMotionChange);
     this.renderer?.setAnimationLoop(null);
+    this.crater?.dispose();
+    this.crater = undefined;
     this.marsOutpost?.dispose();
     this.renderer?.dispose();
     this.renderer = null;
+    if (this.moonUpgradeTimer !== null) window.clearTimeout(this.moonUpgradeTimer);
     this.earth4kQueue.splice(0).forEach(({ texture }) => texture.dispose());
     this.textures.forEach((t) => t.dispose());
     this.geometries.forEach((g) => g.dispose());

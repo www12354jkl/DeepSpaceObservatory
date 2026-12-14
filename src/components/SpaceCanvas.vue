@@ -22,11 +22,13 @@ import { useHud } from '@/composables/useHud';
 import { profile } from '@/data/profile';
 
 const props = defineProps<{
+  copernicus: boolean;
   marsSurface: boolean;
   marsHoveredStation: MarsTargetId | null;
   marsTerminalFocus: number;
 }>();
 const emit = defineEmits<{
+  surveyZoom: [progress: number];
   marsTargets: [points: MarsTargetPoint[]];
   marsTerminalQuad: [quad: MarsTerminalQuad];
   marsPhase: [phase: MarsSurfacePhase];
@@ -351,7 +353,7 @@ function handleResize() {
   engine?.resize(window.innerWidth, window.innerHeight);
 }
 
-const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, .lunar-ctrl, .dossier, .lab-chamber, dialog';
+const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, .lunar-ctrl, .dossier, .lab-chamber, .survey-ui, dialog';
 
 function pauseSatellites(paused: boolean) {
   engine?.setSatellitesPaused(paused || isStarMapOpen.value);
@@ -366,8 +368,13 @@ function handlePointerDown(event: PointerEvent) {
     marsTap = { id: event.pointerId, x: event.clientX, y: event.clientY };
     return;
   }
-  if (engine.handleMoonPointerDown(event.clientX, event.clientY)) {
+  if (engine.handleMoonPointerDown(event.clientX, event.clientY, event.timeStamp)) {
     moonPointerId = event.pointerId;
+    try {
+      target?.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic or non-capturable pointer targets.
+    }
     document.documentElement.dataset.moonPointer = 'active';
     return;
   }
@@ -453,11 +460,16 @@ function handlePointerMove(event: PointerEvent) {
   if (!engine) return;
   const target = event.target as HTMLElement | null;
   const isOverUi = Boolean(target?.closest(UI_SELECTOR));
-  engine.handlePointerMove(event.clientX, event.clientY, isOverUi);
+  engine.handlePointerMove(event.clientX, event.clientY, isOverUi, event.timeStamp);
   if (isDraggingEarth) notifyInteraction(true);
 }
 
 function resetPointerDrift() {
+  if (moonPointerId !== null) {
+    moonPointerId = null;
+    engine?.handlePointerUp();
+    delete document.documentElement.dataset.moonPointer;
+  }
   marsTap = null;
   earthriseTap = null;
   setHudPointer(0, 0);
@@ -497,7 +509,7 @@ function handlePointerUp(event: PointerEvent) {
   }
   if (moonPointerId === event.pointerId) {
     moonPointerId = null;
-    engine?.handlePointerUp(event.clientX, event.clientY);
+    engine?.handlePointerUp(event.clientX, event.clientY, event.timeStamp);
     if (moonHovered.value) document.documentElement.dataset.moonPointer = 'ready';
     else delete document.documentElement.dataset.moonPointer;
     return;
@@ -659,6 +671,7 @@ onMounted(() => {
       if (window.innerWidth > 760 && showUranusOverlay.value) satellitePoints.value = points;
     },
     onUranusTimeline: (points) => { timelinePoints.value = points; },
+    onSurveyZoom: progress => emit('surveyZoom', progress),
     onMoonBeacons: (points) => {
       if (window.innerWidth > 760 && showMoonOverlay.value && !isDetailView.value) {
         moonBeaconPoints.value = points;
@@ -696,7 +709,8 @@ onMounted(() => {
   });
 
   engine.setUranusMilestone(selectedMilestone.value);
-  engine.setDetailMode(isDetailView.value, true);
+  engine.setSurvey(props.copernicus);
+  engine.setDetailMode(isDetailView.value && !props.copernicus, true);
   engine.setMarsHoveredStation(props.marsHoveredStation);
   engine.setMarsTerminalFocus(props.marsTerminalFocus);
   void engine.mount(planetCanvasRef.value, currentWorld.value);
@@ -736,8 +750,9 @@ watch(currentWorld, (next) => {
   }
 });
 
-watch(isDetailView, (detail) => {
-  engine?.setDetailMode(detail);
+watch([isDetailView, () => props.copernicus], ([detail, survey]) => {
+  engine?.setSurvey(survey);
+  engine?.setDetailMode(detail && !survey);
   pauseSatellites(false);
 });
 
@@ -1168,8 +1183,8 @@ onBeforeUnmount(() => {
 
 .layer-galaxy-veil.is-moon {
   background:
-    radial-gradient(ellipse at 64% 48%, rgba(212, 224, 240, 0.14), transparent 58%),
-    radial-gradient(ellipse at 26% 74%, rgba(24, 30, 42, 0.28), transparent 58%);
+    radial-gradient(ellipse at 64% 48%, rgba(116, 143, 188, 0.055), transparent 58%),
+    radial-gradient(ellipse at 26% 74%, rgba(4, 9, 20, 0.42), transparent 58%);
   opacity: var(--moon-progress, 0);
 }
 

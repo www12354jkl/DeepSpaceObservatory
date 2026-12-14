@@ -105,7 +105,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="arrivalRef" class="arrival" aria-hidden="true">
+  <div ref="arrivalRef" class="arrival" :class="{ 'is-luna': arrivalWorld === 'moon' }" aria-hidden="true">
     <span>ARRIVED</span>
     <strong><b ref="arrivalNameRef" class="arrival-name">{{ displayTitle }}</b></strong>
   </div>
@@ -122,6 +122,14 @@ onBeforeUnmount(() => {
   opacity: 0;
   pointer-events: none;
   text-shadow: 0 2px 12px #04070e, 0 0 28px #04070e;
+}
+
+/* Keep the distant Earth visible during the title's descent. */
+@media (min-width: 761px) {
+  .arrival.is-luna {
+    right: 44%;
+    top: 23svh;
+  }
 }
 
 .arrival span {

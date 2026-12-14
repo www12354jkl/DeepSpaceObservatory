@@ -69,7 +69,7 @@ export function createNebulaSky(texture: THREE.Texture, earth: THREE.Vector3) {
         gain *= 1. - .5 * smoothstep(.82,.99,screen.y);
         gain *= 1. - .62 * (1. - smoothstep(.58,1.,aspect))
           * (1. - smoothstep(.06,.24,abs(screen.y-.36)));
-        light *= gain;
+        light *= gain * (1. - .68 * tint.z);
         vec2 disc = (screen - sunrise.xy) * vec2(aspect,1.);
         float r = length(disc);
         float glint = exp(-abs(disc.y)*900. - abs(disc.x)*17.);

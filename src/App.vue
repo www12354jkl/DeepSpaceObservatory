@@ -11,6 +11,7 @@ import LunarPhaseControl from '@/components/LunarPhaseControl.vue';
 import StarMapDialog from '@/components/StarMapDialog.vue';
 import ArrivalBanner from '@/components/ArrivalBanner.vue';
 import EarthHomeView from '@/views/EarthHomeView.vue';
+import SlingshotSurvey from '@/views/SlingshotSurvey.vue';
 import MoonLabView from '@/views/MoonLabView.vue';
 import MarsNotesView from '@/views/MarsNotesView.vue';
 import MarsSurfaceView from '@/views/MarsSurfaceView.vue';
@@ -131,6 +132,8 @@ onBeforeUnmount(() => {
 const activeView = computed(() => VIEW_MAP[renderedWorld.value]);
 const activeWorldMeta = computed(() => WORLDS[currentWorld.value]);
 const showDetail = computed(() => isDetailView.value && !isFlying.value && renderedWorld.value === currentWorld.value);
+const copernicus = computed(() => showDetail.value && currentWorld.value === 'moon' && route.hash === '#slingshot');
+const surveyZoom = ref(0);
 const marsTargets = ref<MarsTargetPoint[]>([]);
 const marsTerminalQuad = shallowRef<MarsTerminalQuad | null>(null);
 const marsTerminalFocus = ref(0);
@@ -160,6 +163,8 @@ const plateCatalogText = computed(() => {
 
 <template>
   <SpaceCanvas
+    :copernicus="copernicus"
+    @survey-zoom="surveyZoom = $event"
     :mars-surface="requestMarsSurface"
     :mars-hovered-station="marsHoveredStation"
     :mars-terminal-focus="marsTerminalFocus"
@@ -174,7 +179,7 @@ const plateCatalogText = computed(() => {
     :data-earth-drag="earthDragState || undefined"
     :class="{
       'is-map-open': isStarMapOpen,
-      'is-detail': showDetail,
+      'is-detail': showDetail || surveyZoom > 0,
       'is-hud-clean': isHudClean,
     }"
   >
@@ -182,7 +187,7 @@ const plateCatalogText = computed(() => {
     <TopBar class="shell-fg" />
 
     <main v-show="showOrbitUi" class="content-slot shell-fg" :inert="isHudClean">
-      <div class="identity" :inert="showDetail">
+      <div class="identity" :inert="showDetail || surveyZoom > 0">
         <div class="world-plate" :class="{ 'is-flying': isFlying }">
           <span id="location-name">{{ plateLocationText }}</span>
           <span class="catalog">{{ plateCatalogText }}</span>
@@ -207,18 +212,27 @@ const plateCatalogText = computed(() => {
       @terminal-focus="marsTerminalFocus = $event"
     />
 
+    <SlingshotSurvey
+      v-if="copernicus || (surveyZoom > 0 && !showDetail && !isFlying)"
+      :zoom="surveyZoom"
+      :inert="isHudClean || !copernicus"
+      v-show="!isHudClean"
+    />
     <Transition name="orbit-detail" type="animation" appear>
-      <main v-if="showDetail" class="orbit-detail shell-fg" :inert="isHudClean">
+      <main v-if="showDetail && !copernicus" class="orbit-detail shell-fg" :inert="isHudClean">
         <component :is="activeView" detail :slug="renderedSlug" />
       </main>
     </Transition>
-    <OrbitalRail v-show="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || isHudClean" />
+    <OrbitalRail v-show="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || surveyZoom > 0 || isHudClean" />
     <SolarClockControl :show-orbit-ui="showOrbitUi" class="shell-fg" :inert="isHudClean" />
-    <LunarPhaseControl :show-orbit-ui="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || isHudClean" />
+    <LunarPhaseControl :show-orbit-ui="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || surveyZoom > 0 || isHudClean" />
 
-    <footer v-show="showOrbitUi" class="site-footer shell-fg detail-hide" :inert="showDetail || isHudClean">
+    <footer v-show="showOrbitUi" class="site-footer shell-fg detail-hide" :inert="showDetail || surveyZoom > 0 || isHudClean">
       <span>
-        Planetary textures by
+        <template v-if="renderedWorld === 'moon'">
+          <a href="https://svs.gsfc.nasa.gov/4720/" target="_blank" rel="noreferrer">Lunar maps · NASA SVS</a> ·
+        </template>
+        <template v-else>Planetary textures by </template>
         <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noreferrer">Solar System Scope</a>
         ·
         <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>

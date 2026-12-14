@@ -43,3 +43,15 @@
 - **状态**：已采用
 - **决策**：视觉概念图统一归档于仓库 `concepts/<topic>/` 下并随功能提交；跨 Agent 协作文档（`AGENTS.md`、`PLAN.md`、`PROGRESS.md`、`DECISIONS.md`、`HANDOFF.md`）纳入仓库统一维护，个人本地技能目录（`.agents/`）保持本地未跟踪。
 - **原因**：既保留视觉设计与多 Agent 交接溯源，又避免本机绝对路径与个人技能配置进入公共仓库。
+
+## 2026-12-14 · 月球光照与资源 · Codex
+
+- 以观察者为月相基准，在着色器内把透视可见球冠映射回半球。近地平线阴影为局部近似，非完整地形投影。地出由相机围绕月心转动和实际球体深度遮挡完成，地球采用艺术缩放。
+- 底图仍为 Solar System Scope 2K。高清资源取自 [NASA Scientific Visualization Studio · CGI Moon Kit](https://svs.gsfc.nasa.gov/4720/)（Ernie Wright，NASA/GSFC，LRO/LROC/LOLA）。颜色图 lroc_color_16bit_srgb_4k.tif 经对比度匹配转为 moon-4k.webp。高程 ldem_16_uint.tif 使用半米单位和 10 km 偏置，按 0–22 km 编码，缩至 4096×2048 并用无损 WebP 保存。高程纹理须使用 NoColorSpace。
+
+## 2026-12-14 · STN-02 演示边界 · Codex
+- 轨道沿用当前月相。CopernicusScene 近景采用 ImageGen 由 concepts/lunar-survey/02-slingshot-sandbox.png 衍生的无界面纹理 copernicus-study.webp 与程序化起伏网格，独立镜头和固定光照，非实测地形。倍率用于镜头演示。纹理失败时保留全球模型近景。
+- SlingshotSurvey.vue 在月心二体模型中计算双曲线，入射速度取无穷远相对速度，第二个滑块沿用近月点高度。地貌、时间和轨道显示不按真实比例，未模拟地球摄动。
+
+## 2026-12-14 · Codex · STN-02 贴图更新
+- 主站使用 concepts/lunar-survey/copernicus-banana-b-dramatic.jpg，原 copernicus-study.webp 仅供对比。地形按画面特征拟合，仍为示意。

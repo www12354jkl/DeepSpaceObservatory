@@ -70,23 +70,21 @@ vec3 earthshine = vec3(0.14, 0.24, 0.40) * (1.0 - terminator) * uEarthshine;`,
     code: 'STN-02',
     craterName: 'Copernicus',
     coordLabel: '9.6°N 20.1°W',
-    lat: 14,
-    lon: -20,
+    lat: 9.6,
+    lon: -20.1,
     title: 'Gravity Slingshot Sandbox',
     tabLabel: 'Slingshot Sandbox',
     subtitle: '地月引力弹弓沙盒',
     category: 'Orbital · Mechanics',
-    summary:
-      'Sketch a cislunar flyby trajectory and observe how periapsis altitude bends the hyperbolic deflection angle and exit delta-v.',
+    summary: 'Explore how approach speed and periapsis altitude change a lunar flyby.',
     notes: [
-      '从地球前往深空时，探测器常借由天体引力场完成轨道偏转：进入重力井加速、掠过近月点后改变速度矢量方向，无需额外推进剂即可获得轨道增量。',
-      '这里先保留了一个轻量的双参数近月偏转示意图，后续会接入完整的四阶龙格-库塔（RK4）三体数值积分画布，支持点击发射探测器和实时轨迹预测。',
+      '把中央峰当作月心标记，青色曲线代表探测器相对月球的双曲线轨道。地貌用于定位和展示，轨迹与地表不按同一比例绘制。',
+      'Velocity 是远离月球时的相对速度，Periapsis 是近月点距月面的高度。保持速度不变，降低高度，观察出射方向怎样改变。',
+      '这里采用月心二体模型，入射和出射的远场速率相等，速度方向会改变。未计算地球和太阳引力。',
     ],
     snippetLang: 'ts',
-    snippet: `// Hyperbolic turn angle delta = 2 * arcsin(1 / e)
-const e = 1 + (periapsisKm * vInf * vInf) / MU_LUNA;
-const turnRad = 2 * Math.asin(1 / Math.max(e, 1.02));
-const deltaV = 2 * vInf * Math.sin(turnRad / 2);`,
+    snippet: `const e = 1 + ((1737.4 + altitude) * velocity ** 2) / 4902.8;
+const turn = 2 * Math.asin(1 / e);`,
     controls: [
       { key: 'periapsis', label: 'Periapsis', unit: ' km', min: 180, max: 1800, step: 20, defaultValue: 540 },
       { key: 'velocity', label: 'Entry Speed', unit: ' km/s', min: 0.8, max: 2.6, step: 0.05, defaultValue: 1.45 },

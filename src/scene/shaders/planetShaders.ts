@@ -143,74 +143,82 @@ export const MOON_FRAGMENT_SHADER = /* glsl */ `
 
 export const LUNA_VERTEX_SHADER = /* glsl */ `
   varying vec2 surfaceUv;
-  varying vec3 surfaceNormal;
-  varying vec3 viewPosition;
+  varying vec3 surfaceNormal, east, center;
+  varying float radius;
   void main() {
     surfaceUv = uv;
     surfaceNormal = normalize(normalMatrix * normal);
-    vec4 viewVertex = modelViewMatrix * vec4(position, 1.0);
-    viewPosition = viewVertex.xyz;
-    gl_Position = projectionMatrix * viewVertex;
+    east = normalize(normalMatrix * vec3(sin(uv.x * 6.2831853), 0., cos(uv.x * 6.2831853)));
+    center = modelViewMatrix[3].xyz;
+    radius = length(modelViewMatrix[0].xyz);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
 
 export const LUNA_SURFACE_FRAGMENT_SHADER = /* glsl */ `
   varying vec2 surfaceUv;
-  varying vec3 surfaceNormal;
-  varying vec3 viewPosition;
-  uniform sampler2D day;
+  varying vec3 surfaceNormal, east, center;
+  varying float radius;
+  uniform sampler2D day, heightMap;
   uniform vec3 light;
   uniform float earthshine;
 
+  float elevation(vec2 uv) {
+    // Scaled kilometres relative to the lunar reference sphere (1737.4 km).
+    return texture2D(heightMap, uv).r * 22.0 - 10.0;
+  }
+
   void main() {
-    vec3 macroNormal = normalize(surfaceNormal);
-    vec3 viewDir = normalize(-viewPosition);
-    float facing = clamp(dot(macroNormal, viewDir), 0.0, 1.0);
+    vec3 n = normalize(surfaceNormal);
+    vec3 observer = normalize(-center);
+    vec3 right = normalize(cross(vec3(0., 1., 0.), observer));
+    vec3 sun = mat3(right, cross(observer, right), observer) * light;
+
+    // Map the visible perspective cap back to a hemisphere. Even off-axis,
+    // a quarter moon's terminator must run through the projected disc centre.
+    float k = min(radius / length(center), .99);
+    float z = dot(n, observer);
+    vec3 disc = ((n - z * observer) * sqrt(1. - k*k) + (z - k) * observer) / (1. - k*z);
+    float facing = max(0., dot(disc, observer));
+    float incidence = dot(disc, sun);
+
+    vec3 e = normalize(east);
+    vec3 north = normalize(cross(n, e));
+    vec2 pixel = 1. / vec2(textureSize(heightMap, 0));
+    float latitudeScale = max(.14, sin(surfaceUv.y * 3.141593));
+    vec2 km = vec2(latitudeScale, 1.) * (10916.4 * pixel.x);
+    vec2 slope = vec2(
+      elevation(surfaceUv + vec2(pixel.x, 0.)) - elevation(surfaceUv - vec2(pixel.x, 0.)),
+      elevation(surfaceUv + vec2(0., pixel.y)) - elevation(surfaceUv - vec2(0., pixel.y))
+    ) / (2. * km);
+    vec2 sunUV = vec2(dot(sun, e), dot(sun, north));
+    float local = incidence - 1.45 * smoothstep(.08, .38, latitudeScale) * dot(slope, sunUV);
+    float visibility = smoothstep(-.065, .03, incidence);
+    // Sample the sunward horizon at three distances, including lunar curvature.
+    // Filter the shadow taps over the same footprint as the surface. The
+    // polar UVs can span many texels per fragment, especially on phones.
+    vec2 dx = dFdx(surfaceUv);
+    vec2 dy = dFdy(surfaceUv);
+    if (abs(incidence) < .38) {
+      float h = textureGrad(heightMap, surfaceUv, dx, dy).r * 22.;
+      float horizon = -.5;
+      for (int i = 0; i < 3; ++i) {
+        float d = 3. * exp2(float(i) * 1.5);
+        float rise = textureGrad(heightMap, surfaceUv + sunUV * pixel * d / km, dx, dy).r * 22. - h;
+        horizon = max(horizon, 1.35 * rise / d - d / 3474.8);
+      }
+      visibility *= mix(smoothstep(horizon - .024, horizon + .025, incidence), 1., smoothstep(.27, .38, incidence));
+    }
 
     vec3 texel = texture2D(day, surfaceUv).rgb;
-    // Subtle photo-derived micro-relief so real craters catch raking light along the terminator
-    float du = 1.0 / 2048.0;
-    float dv = 1.0 / 1024.0;
-    float lumC = dot(texel, vec3(0.299, 0.587, 0.114));
-    float lumU = dot(texture2D(day, vec2(fract(surfaceUv.x + du), surfaceUv.y)).rgb, vec3(0.299, 0.587, 0.114));
-    float lumV = dot(texture2D(day, vec2(surfaceUv.x, clamp(surfaceUv.y + dv, 0.001, 0.999))).rgb, vec3(0.299, 0.587, 0.114));
-
-    vec3 upRef = abs(macroNormal.y) > 0.92 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-    vec3 tangent = normalize(cross(upRef, macroNormal));
-    vec3 bitangent = cross(macroNormal, tangent);
-    float reliefGain = 1.35 * smoothstep(0.05, 0.35, facing);
-    vec3 bumpedNormal = normalize(
-      macroNormal - tangent * ((lumU - lumC) * reliefGain) - bitangent * ((lumV - lumC) * reliefGain)
-    );
-
-    float sunMacro = dot(macroNormal, light);
-    float sunLocal = dot(bumpedNormal, light);
-
-    // Zero-atmosphere knife-edge lunar terminator + dusty regolith photometric curve
-    float macroShadow = smoothstep(-0.04, 0.13, sunMacro);
-    float diffuse = max(sunLocal, 0.0);
-    float regolith = pow(diffuse, 0.78) * (0.76 + 0.24 / max(0.34, diffuse + facing));
-    float directLight = regolith * macroShadow;
-
-    // Gentle cool-silver lunar color grade harmonizing with the observatory palette
-    vec3 albedo = mix(texel, texel * vec3(0.95, 0.98, 1.04), 0.55);
-
-    // Soft cool-blue Earthshine kissing the dark lunar hemisphere
-    float nightMask = 1.0 - smoothstep(-0.06, 0.16, sunMacro);
-    vec3 earthDir = normalize(vec3(-0.46, 0.36, 0.81));
-    float earthFacing = 0.44 + 0.56 * max(dot(bumpedNormal, earthDir), 0.0);
-    vec3 earthshineTint = vec3(0.065, 0.125, 0.24) * earthshine * earthFacing * nightMask;
-
-    // Crisp vacuum sunlit limb sheen + subtle blue dark-limb rim
-    float sunlitLimb = pow(1.0 - facing, 5.0) * smoothstep(-0.02, 0.38, sunMacro) * 0.24;
-    float earthLimb = pow(1.0 - facing, 3.8) * nightMask * earthshine * 0.13;
-
-    vec3 color = albedo * (directLight * 1.18 + 0.005);
-    color += albedo * earthshineTint;
-    color += vec3(0.86, 0.92, 0.99) * sunlitLimb;
-    color += vec3(0.34, 0.58, 0.88) * earthLimb;
-
-    gl_FragColor = vec4(color, 1.0);
+    float lum = dot(texel, vec3(.299, .587, .114));
+    vec3 albedo = mix(vec3(lum), texel, .26) * vec3(.98, 1., 1.045);
+    float mu = max(local, 0.);
+    float direct = (.55 * pow(mu, .72) + .88 * mu / max(.36, mu + facing)) * visibility;
+    float bounce = .48 + .52 * max(dot(n, normalize(vec3(-.48, .38, .79))), 0.);
+    vec3 fill = vec3(.055, .083, .13) * earthshine * bounce;
+    vec3 color = albedo * (1.36 * direct + fill + .002);
+    gl_FragColor = vec4(color, 1.);
     #include <colorspace_fragment>
   }
 `;

@@ -75,7 +75,7 @@ function handleSliderInput(event: Event) {
         type="range"
         min="0"
         max="1"
-        step="0.004"
+        step="0.002"
         :value="phase.toFixed(3)"
         aria-label="Scrub lunar synodic phase from New Moon to Full Moon and back"
         @input="handleSliderInput"

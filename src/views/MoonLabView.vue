@@ -24,7 +24,7 @@ watch(
   ([detail, hash]) => {
     if (!detail) return;
     const raw = hash.replace(/^#/, '');
-    if (isLunarLabId(raw)) {
+    if (isLunarLabId(raw) && raw !== 'slingshot') {
       activeLabId.value = raw;
     }
   },
@@ -34,7 +34,7 @@ watch(
 const activeLab = computed(() => getLunarLab(activeLabId.value));
 
 function selectLab(id: LunarLabId) {
-  activeLabId.value = id;
+  if (id !== 'slingshot') activeLabId.value = id;
   if (props.detail && route.hash !== `#${id}`) {
     void router.replace({ path: LUNAR_LAB_PATH, hash: `#${id}` });
   }
@@ -44,8 +44,7 @@ function selectLab(id: LunarLabId) {
 const params = reactive<Record<string, number>>({
   sunAngle: 18,
   scatter: 16,
-  periapsis: 540,
-  velocity: 1.45,
+
   lift: 0.9,
   progress: 46,
 });
@@ -59,7 +58,7 @@ function resetActiveParams() {
 function formatControlValue(key: string, unit: string): string {
   const val = params[key] ?? 0;
   if (key === 'sunAngle') return `${val > 0 ? '+' : ''}${val}${unit}`;
-  if (key === 'velocity' || key === 'lift') return `${val.toFixed(2)}${unit}`;
+  if (key === 'lift') return `${val.toFixed(2)}${unit}`;
   return `${Math.round(val)}${unit}`;
 }
 
@@ -103,39 +102,6 @@ const terminatorPreview = computed(() => {
   };
 });
 
-// 2) Gravity Slingshot Sandbox lightweight SVG preview geometry
-const slingshotPreview = computed(() => {
-  const periapsis = params.periapsis;
-  const vInf = params.velocity;
-  const muLuna = 4902.8; // km^3 / s^2
-  const rPeri = 1737.4 + periapsis;
-  const eccentricity = 1 + (rPeri * vInf * vInf) / muLuna;
-  const turnRad = 2 * Math.asin(1 / Math.max(eccentricity, 1.04));
-  const turnDeg = (turnRad * 180) / Math.PI;
-  const deltaV = 2 * vInf * Math.sin(turnRad / 2);
-
-  // Map periapsis to visual closest approach around moon at (196, 82)
-  const mx = 196;
-  const my = 84;
-  const closest = 26 + ((periapsis - 180) / 1620) * 36;
-  const pX = mx;
-  const pY = my - closest;
-  const outAngle = Math.min(1.18, Math.max(0.18, turnRad * 0.92));
-  const endX = pX + Math.cos(outAngle) * 132;
-  const endY = pY + Math.sin(outAngle) * 110;
-  const path = `M 38 ${pY + 24} Q ${mx - 22} ${pY - 12} ${pX} ${pY} Q ${mx + 34} ${pY + 8} ${endX.toFixed(1)} ${endY.toFixed(1)}`;
-  return {
-    mx,
-    my,
-    pX,
-    pY,
-    endX,
-    endY,
-    path,
-    readout: `TURN ${turnDeg.toFixed(1)}° · Δv ${deltaV.toFixed(2)} KM/S`,
-  };
-});
-
 // 3) Orbital Bezier Flight lightweight SVG preview geometry
 const bezierPreview = computed(() => {
   const lift = params.lift;
@@ -173,7 +139,6 @@ const bezierPreview = computed(() => {
 
 const stageReadout = computed(() => {
   if (activeLabId.value === 'terminator') return terminatorPreview.value.readout;
-  if (activeLabId.value === 'slingshot') return slingshotPreview.value.readout;
   return bezierPreview.value.readout;
 });
 </script>
@@ -320,53 +285,6 @@ const stageReadout = computed(() => {
             />
             <text x="198" y="128" class="svg-axis">NIGHT</text>
             <text x="308" y="128" class="svg-axis">SUNLIT</text>
-          </svg>
-
-          <!-- Module 2: Gravity Slingshot Sketch -->
-          <svg
-            v-else-if="activeLabId === 'slingshot'"
-            class="sandbox-svg"
-            viewBox="0 0 360 156"
-            role="img"
-            aria-label="Cislunar gravity slingshot trajectory preview"
-          >
-            <g class="grid-lines">
-              <circle :cx="slingshotPreview.mx" :cy="slingshotPreview.my" r="34" fill="none" stroke-dasharray="2 4" />
-              <circle :cx="slingshotPreview.mx" :cy="slingshotPreview.my" r="56" fill="none" stroke-dasharray="2 5" />
-              <circle :cx="slingshotPreview.mx" :cy="slingshotPreview.my" r="78" fill="none" stroke-dasharray="2 6" />
-            </g>
-            <!-- Lunar body -->
-            <circle
-              :cx="slingshotPreview.mx"
-              :cy="slingshotPreview.my"
-              r="14"
-              fill="#273449"
-              stroke="#d9e4f2"
-              stroke-width="1.2"
-            />
-            <text :x="slingshotPreview.mx - 14" :y="slingshotPreview.my + 29" class="svg-axis">LUNA</text>
-            <!-- Deflected slingshot trajectory -->
-            <path
-              :d="slingshotPreview.path"
-              fill="none"
-              stroke="#d9e4f2"
-              stroke-width="1.7"
-              stroke-linecap="round"
-            />
-            <!-- Periapsis marker -->
-            <line
-              :x1="slingshotPreview.mx"
-              :y1="slingshotPreview.my"
-              :x2="slingshotPreview.pX"
-              :y2="slingshotPreview.pY"
-              stroke="rgba(168, 217, 255, 0.45)"
-              stroke-dasharray="2 2"
-            />
-            <circle :cx="slingshotPreview.pX" :cy="slingshotPreview.pY" r="3.4" fill="#a8d9ff" />
-            <circle :cx="slingshotPreview.endX" :cy="slingshotPreview.endY" r="2.8" fill="#f1f6ff" />
-            <text x="26" y="24" class="svg-caption">HYPERBOLIC FLYBY DEFLECTION</text>
-            <text x="36" y="138" class="svg-axis">APPROACH</text>
-            <text x="278" y="138" class="svg-axis">EXIT VECTOR</text>
           </svg>
 
           <!-- Module 3: Orbital Bezier Flight Sketch -->

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copernicus · 月面同镜头对比</title>
+<style>
+  body { margin:0; background:#03070c; color:#dbefef; overflow:hidden }
+  #plate { display:block }
+  #hud .return, #hud nav { display:none }
+  #hud .survey-ui { pointer-events:none }
+  #tools { position:fixed; inset:0 0 auto; z-index:8; display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:10px; background:linear-gradient(#03070cf5,transparent); font:13px monospace }
+  #tools :is(button,select,label) { color:#bafff5; border:1px solid #9ee7ec55; background:#09151deb; padding:6px 10px; border-radius:4px; cursor:pointer; font:inherit }
+  #tools select { width:min(21vw,260px) }
+  #divider { position:fixed; z-index:7; top:0; bottom:0; width:34px; transform:translateX(-50%); cursor:ew-resize; touch-action:none; background:linear-gradient(90deg,transparent calc(50% - .5px),#bfffffc4 50%,transparent calc(50% + .5px)) }
+  #divider::after { content:"‹ ›"; position:absolute; top:48%; left:0; width:34px; text-align:center; line-height:34px; border-radius:50%; color:white; background:#092129de; border:1px solid #aeefe8 }
+  #status { position:fixed; top:9%; left:50%; transform:translateX(-50%); z-index:9; color:#c6edea; font:13px sans-serif }
+</style>
+<canvas id="plate"></canvas>
+<div id="hud"></div>
+<div id="divider" role="slider" aria-label="A 区域百分比" tabindex="0" hidden></div>
+<div id="tools">
+  A <select id="left" aria-label="A"></select>
+  <button id="swap" aria-label="交换左右">⇄</button>
+  B <select id="right" aria-label="B"></select>
+  <label>载入图片<input hidden multiple type="file" accept="image/*"></label>
+  <button id="toggle">HUD</button>
+</div>
+<div id="status" role="status"></div>
+<script type="module">
+import { WebGLRenderer } from 'three'
+import { createApp } from 'vue'
+import { createRouter, createMemoryHistory } from 'vue-router'
+import '@fontsource/cormorant-garamond/400.css'
+import '@fontsource/newsreader/400.css'
+import '@fontsource/newsreader/400-italic.css'
+import '/src/styles/tokens.css'
+import '/src/styles/base.css'
+import Survey from '/src/views/SlingshotSurvey.vue'
+import { CopernicusScene } from '/src/scene/CopernicusScene.ts'
+
+const $ = id => document.getElementById(id)
+const a = $('left'), b = $('right'), divider = $('divider')
+const router = createRouter({ history:createMemoryHistory(), routes:[{path:'/:pathMatch(.*)*',component:Survey}] })
+createApp(Survey, { zoom:1 }).use(router).mount('#hud')
+const renderer = new WebGLRenderer({canvas:$('plate'), antialias:true})
+const scenes = []
+let fraction = .5
+function draw() {
+  const left = scenes[a.value], right = scenes[b.value]
+  if (!left || !right) return
+  const split = Math.round(innerWidth * fraction)
+  divider.hidden = left === right
+  divider.style.left = split + 'px'
+  divider.setAttribute('aria-valuenow', Math.round(fraction*100))
+  renderer.setScissorTest(true)
+  renderer.setScissor(0,0,split,innerHeight)
+  left.render(renderer,innerWidth/innerHeight,1)
+  renderer.setScissor(split,0,innerWidth-split,innerHeight)
+  right.render(renderer,innerWidth/innerHeight,1)
+  renderer.setScissorTest(false)
+}
+function resize() {
+  renderer.setPixelRatio(Math.min(devicePixelRatio,1.75))
+  renderer.setSize(innerWidth,innerHeight)
+  draw()
+}
+function add(name,url) {
+  return new Promise(resolve => {
+    const scene = new CopernicusScene(() => {
+      if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+      if (!scene.coversOrbit(1)) {
+        scene.dispose()
+        $('status').textContent = '无法读取 ' + name
+      } else {
+        const index = scenes.push(scene)-1
+        for (const menu of [a,b]) menu.add(new Option(name,index))
+        b.value = index
+        $('status').textContent = index ? '' : '拖入月面图片与现用版本对比'
+        draw()
+      }
+      resolve()
+    },url)
+  })
+}
+async function load(files) {
+  for (const file of files) await add(file.name,URL.createObjectURL(file))
+}
+document.querySelector('input[type=file]').onchange = e => load(e.target.files)
+window.ondragover = e => e.preventDefault()
+window.ondrop = e => { e.preventDefault(); load(e.dataTransfer.files) }
+window.onresize = resize
+a.onchange = b.onchange = draw
+$('swap').onclick = () => { [a.value,b.value] = [b.value,a.value]; draw() }
+$('toggle').onclick = () => { $('hud').hidden = !$('hud').hidden }
+function move(x) { fraction = Math.max(0,Math.min(1,x)); draw() }
+divider.onpointerdown = e => divider.setPointerCapture(e.pointerId)
+divider.onpointermove = e => { if (divider.hasPointerCapture(e.pointerId)) move(e.clientX/innerWidth) }
+divider.onkeydown = e => {
+  if (e.key === 'ArrowRight') move(fraction+.05)
+  if (e.key === 'ArrowLeft') move(fraction-.05)
+}
+resize()
+await add('原版 · GPT','/textures/copernicus-study.webp')
+const plates = import.meta.glob(['./*.{jpg,jpeg,png,webp}','!./01-copernicus-approach.png','!./02-slingshot-sandbox.png'],{eager:true,query:'?url',import:'default'})
+const names = {
+  './copernicus-banana-a-match.jpg':'Banana · 同构图',
+  './copernicus-banana-b-dramatic.jpg':'现用 · Banana 自由发挥'
+}
+for (const [path,url] of Object.entries(plates)) await add(names[path] ?? path.slice(2),url)
+if (scenes.length === 3) { a.value = 1; b.value = 2; draw() }
+</script>
+</html>
