@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { CometField, type CometKind } from '@/scene/CometField';
+import type { RingScan } from '@/scene/SaturnScene';
 import {
   SolarEngine,
   type MarsSurfacePhase,
@@ -21,7 +22,9 @@ import { useUranusTimeline } from '@/composables/useUranusTimeline';
 import { useHud } from '@/composables/useHud';
 import { profile } from '@/data/profile';
 
+import type { PlotFrame } from '@/data/telemetryPlot';
 const props = defineProps<{
+  plot: PlotFrame | null;
   surveySite: LunarLabId | null;
   terminatorParams: { sunAngle: number; scatter: number };
   marsSurface: boolean;
@@ -45,6 +48,7 @@ const planetCanvasRef = ref<HTMLCanvasElement | null>(null);
 const marsDustRef = ref<HTMLDivElement | null>(null);
 const marsPhase = ref<MarsSurfacePhase>('orbit');
 const marsSkyVisible = ref(false);
+let ringTap: { id: number; x: number; y: number } | null = null;
 let marsTap: { id: number; x: number; y: number } | null = null;
 let earthriseTap: { id: number; x: number; y: number } | null = null;
 let departureAfterAscent: WorldKey | null = null;
@@ -72,6 +76,15 @@ const isHudClean = computed(() => hudMode.value === 'clean');
 const satellitePoints = ref<ScreenPoint[]>([]);
 const timelinePoints = ref<TimelinePoint[]>([]);
 const moonBeaconPoints = ref<MoonBeaconPoint[]>([]);
+const ringElevation = ref(18);
+const ringScan = ref<RingScan | null>(null);
+const scanPosition = computed(() => {
+  const hit = ringScan.value;
+  if (!hit) return;
+  const dx = hit.x > window.innerWidth - 255 ? -1 : 1;
+  const dy = hit.y < 195 ? 1 : -1;
+  return { left: hit.x + 'px', top: hit.y + 'px', '--dx': dx, '--dy': dy };
+});
 const uranusHovered = ref(false);
 const moonHovered = ref(false);
 const earthriseHovered = ref(false);
@@ -354,7 +367,7 @@ function handleResize() {
   engine?.resize(window.innerWidth, window.innerHeight);
 }
 
-const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, .lunar-ctrl, .dossier, .lab-chamber, .survey-ui, dialog';
+const UI_SELECTOR = 'button, a, input, header, footer, .identity, .rail-wrap, .solar-ctrl, .lunar-ctrl, .dossier, .lab-chamber, .survey-ui, .telemetry-screen, dialog';
 
 function pauseSatellites(paused: boolean) {
   engine?.setSatellitesPaused(paused || isStarMapOpen.value);
@@ -365,6 +378,11 @@ function handlePointerDown(event: PointerEvent) {
   const target = event.target as HTMLElement | null;
   if (target?.closest(UI_SELECTOR)) return;
   if (uranusPointerId !== null || moonPointerId !== null) return;
+  if (currentWorld.value === 'saturn' && !isHudClean.value && !isDetailView.value && !isStarMapOpen.value &&
+      engine.overRing(event.clientX, event.clientY)) {
+    ringTap = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    return;
+  }
   if (engine.isPointerOverMars(event.clientX, event.clientY)) {
     marsTap = { id: event.pointerId, x: event.clientX, y: event.clientY };
     return;
@@ -434,6 +452,7 @@ function updatePointerStars(event: PointerEvent) {
 }
 
 function handlePointerMove(event: PointerEvent) {
+  if (ringTap?.id === event.pointerId && Math.hypot(event.clientX-ringTap.x, event.clientY-ringTap.y) >= 5) ringTap = null;
   if (marsPhase.value === 'surface') {
     if (
       event.pointerType === 'mouse' &&
@@ -460,7 +479,8 @@ function handlePointerMove(event: PointerEvent) {
   }
   if (!engine) return;
   const target = event.target as HTMLElement | null;
-  const isOverUi = Boolean(target?.closest(UI_SELECTOR));
+  const isOverUi = Boolean(target?.closest(UI_SELECTOR)) ||
+    (currentWorld.value === 'saturn' && (isHudClean.value || event.pointerType === 'touch' || window.innerWidth <= 760));
   engine.handlePointerMove(event.clientX, event.clientY, isOverUi, event.timeStamp);
   if (isDraggingEarth) notifyInteraction(true);
 }
@@ -471,6 +491,7 @@ function resetPointerDrift() {
     engine?.handlePointerUp();
     delete document.documentElement.dataset.moonPointer;
   }
+  ringTap = null;
   marsTap = null;
   earthriseTap = null;
   setHudPointer(0, 0);
@@ -488,6 +509,14 @@ function resetPointerDrift() {
 }
 
 function handlePointerUp(event: PointerEvent) {
+  if (ringTap?.id === event.pointerId) {
+    const tap = ringTap;
+    ringTap = null;
+    if (!(event.target as HTMLElement)?.closest(UI_SELECTOR) && !isHudClean.value && !isDetailView.value &&
+        !isStarMapOpen.value && Math.hypot(event.clientX-tap.x, event.clientY-tap.y)<5 &&
+        engine?.overRing(event.clientX,event.clientY)) toggleDetail();
+    return;
+  }
   if (marsTap?.id === event.pointerId) {
     const tap = marsTap;
     marsTap = null;
@@ -529,6 +558,7 @@ function handlePointerUp(event: PointerEvent) {
 }
 
 function handlePointerCancel(event: PointerEvent) {
+  if (ringTap?.id === event.pointerId) ringTap = null;
   if (marsTap?.id === event.pointerId) marsTap = null;
   if (earthriseTap?.id === event.pointerId) earthriseTap = null;
   if (moonPointerId === event.pointerId) {
@@ -594,6 +624,7 @@ onMounted(() => {
       setSceneError('星球加载失败，请检查浏览器 WebGL 支持与贴图资源。');
     },
     onTelemetry: (t) => {
+      if (!t.flying && t.saturnBlend === 1) ringElevation.value = Math.round(t.ringElevation);
       if (t.marsBlend !== previousTint && (!t.flying || Math.abs(t.marsBlend - previousTint) > 0.0005)) {
         document.documentElement.style.setProperty('--mars-tint', `${(t.marsBlend * 100).toFixed(2)}%`);
         document.documentElement.style.setProperty('--flight-progress', t.marsBlend.toFixed(4));
@@ -672,6 +703,10 @@ onMounted(() => {
       if (window.innerWidth > 760 && showUranusOverlay.value) satellitePoints.value = points;
     },
     onUranusTimeline: (points) => { timelinePoints.value = points; },
+    onRingScan: hit => {
+      ringScan.value = hit;
+      document.documentElement.toggleAttribute('data-ring-pointer', !!hit);
+    },
     onSurveyZoom: progress => emit('surveyZoom', progress),
     onMoonBeacons: (points) => {
       if (window.innerWidth > 760 && showMoonOverlay.value && !isDetailView.value) {
@@ -709,6 +744,7 @@ onMounted(() => {
     setPhase: (phase) => engine?.setLunarPhase(phase),
   });
 
+  engine.setTelemetryPlot(props.plot);
   engine.setUranusMilestone(selectedMilestone.value);
   engine.setTerminatorParams(props.terminatorParams.sunAngle, props.terminatorParams.scatter);
   engine.setSurvey(props.surveySite);
@@ -773,6 +809,7 @@ watch(() => props.marsSurface, (surface) => {
 watch(() => props.marsHoveredStation, (id) => engine?.setMarsHoveredStation(id));
 watch(() => props.marsTerminalFocus, (progress) => engine?.setMarsTerminalFocus(progress));
 
+watch(() => props.plot, plot => engine?.setTelemetryPlot(plot));
 watch(selectedMilestone, (index) => engine?.setUranusMilestone(index));
 
 watch([showUranusOverlay, isDetailView], ([visible, detail]) => {
@@ -784,6 +821,7 @@ watch([showMoonOverlay, isDetailView], ([visible, detail]) => {
 }, { flush: 'sync' });
 
 watch(isHudClean, (clean) => {
+  if (clean && currentWorld.value === 'saturn') engine?.clearHover();
   if (clean) pauseSatellites(false);
 });
 
@@ -834,6 +872,7 @@ onBeforeUnmount(() => {
   cometField = null;
   registerBridge(null);
   registerLunarBridge(null);
+  delete document.documentElement.dataset.ringPointer;
   engine?.dispose();
   engine = null;
   delete document.documentElement.dataset.uranusPointer;
@@ -873,6 +912,32 @@ onBeforeUnmount(() => {
     :class="{ 'is-dimmed': isStarMapOpen }"
     aria-hidden="true"
   />
+  <div v-if="currentWorld === 'saturn' && !isDetailView && !isFlying && !isStarMapOpen && !isHudClean && sceneReady"
+    class="saturn-observation">
+    <Transition name="scan">
+      <div v-if="ringScan" class="ring-scan" :style="scanPosition">
+        <svg width="72" height="56" fill="none" stroke="currentColor" aria-hidden="true">
+          <circle r="6" fill="#121014a6" /><circle r="1.6" fill="currentColor" />
+          <path d="M5 5 L56 56 H72" pathLength="1" />
+        </svg>
+        <div class="scan-label">
+          <small>♄　RING SCAN</small>
+          <strong>{{ ringScan.name }}</strong>
+          <span>RADIUS　{{ ringScan.radius.toFixed(3) }} Rₛ</span>
+        </div>
+      </div>
+    </Transition>
+    <div class="ring-angle">
+      Ring elevation　{{ ringElevation }}°
+      <svg viewBox="0 0 86 35" width="86" height="35" fill="none" stroke="currentColor" aria-hidden="true">
+        <path d="M3 32H84" opacity=".55" />
+        <path d="M80 32A77 77 0 0 0 73 0" stroke-dasharray="1 4" />
+        <g :transform="'rotate(' + (-ringElevation) + ' 3 32)'">
+          <path d="M3 32H78" /><circle cx="53" cy="32" r="2" fill="currentColor" />
+        </g>
+      </svg>
+    </div>
+  </div>
   <div ref="marsDustRef" class="mars-handoff-dust" :data-phase="marsPhase" aria-hidden="true" />
   <Transition name="uranus-overlay">
     <div
@@ -1143,6 +1208,7 @@ onBeforeUnmount(() => {
   to { transform: translate3d(2.5%, -1.4%, 0) scale(1.06); }
 }
 
+:global(:root[data-ring-pointer] body),
 :global(:root[data-mars-pointer] body) { cursor: pointer; }
 
 .starfield {
@@ -1408,6 +1474,75 @@ onBeforeUnmount(() => {
 }
 
 .uranus-satellite:hover, .uranus-satellite:focus-visible { color: var(--accent); }
+
+.saturn-observation {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse 52% 54% at 7% 47%, #02050ae0 19%, #02050a99 48%, transparent 78%),
+    linear-gradient(0deg,#010309b0,transparent 24%);
+}
+.ring-scan {
+  position: absolute;
+  color: #ffe0a4;
+  filter: drop-shadow(0 1px 4px #050506ae);
+}
+.ring-scan svg {
+  position: absolute;
+  overflow: visible;
+  filter: drop-shadow(0 1px 1px #09070a);
+  transform-origin: top left;
+  transform: scale(var(--dx), var(--dy));
+}
+.ring-scan path { stroke-dasharray: 1; transition: stroke-dashoffset 190ms ease-out; }
+.scan-label {
+  position: absolute;
+  left: calc(151px * var(--dx));
+  top: calc(56px * var(--dy));
+  width: 158px;
+  box-sizing: border-box;
+  margin: -40px 0 0 -79px;
+  padding: 11px 15px;
+  display: grid;
+  gap: 5px;
+  font: 10px/1.2 var(--mono);
+  letter-spacing: .09em;
+  background: linear-gradient(112deg,#28221be8,#080e17ee 75%);
+  border-block: 1px solid #ffdc968c;
+  clip-path: polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);
+  transition: opacity 130ms 135ms, transform 160ms 135ms;
+}
+.scan-label strong { color: #fff8ed; font: 21px/1.1 var(--font-display); letter-spacing: 0; }
+.scan-label span { color: #d7d3ca; font-variant-numeric: tabular-nums; }
+.scan-enter-from path, .scan-leave-to path { stroke-dashoffset: 1; }
+.scan-enter-from .scan-label, .scan-leave-to .scan-label {
+  opacity: 0;
+  transform: translate(calc(-10px * var(--dx)),calc(-6px * var(--dy)));
+}
+.scan-leave-active .scan-label { transition-delay: 0ms; }
+.scan-leave-active path { transition-delay: 85ms; }
+.scan-enter-active, .scan-leave-active { transition: opacity 290ms; }
+.scan-enter-from, .scan-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .ring-scan, .ring-scan path, .ring-scan .scan-label { transition: none; }
+}
+.ring-angle {
+  position: absolute;
+  bottom: 7svh;
+  right: var(--gutter);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--accent);
+  font: 12px var(--mono);
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+@media (max-width: 760px) {
+  .saturn-observation { background: linear-gradient(0deg,#02040a 4%,#02040a90 37%,transparent 57%); }
+  .ring-angle { top: min(54svh, calc(100svh - 358px)); bottom: auto; font-size: 9px; gap: 6px; }
+  .ring-angle svg { width: 54px; }
+}
 
 .uranus-tilt, .uranus-return-hint {
   position: fixed;

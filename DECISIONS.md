@@ -55,3 +55,15 @@
 
 ## 2026-12-14 · Codex · STN-02 贴图更新
 - 主站使用 concepts/lunar-survey/copernicus-banana-b-dramatic.jpg，原 copernicus-study.webp 仅供对比。地形按画面特征拟合，仍为示意。
+
+## 2026-12-14 · Codex · 黄金地平线与竖环细流
+- 土星采用 A 版构图。9° 相机视场控制前环的透视放大，环面仰角按停泊视线设为 18°。仰角读数来自当前相机与环面法线。航向、导航栏与场景通过世界标识对应。
+- [Solar System Scope](https://www.solarsystemscope.com/textures/) 的 [2K](https://www.solarsystemscope.com/textures/download/2k_saturn.jpg) 与 [Ultra](https://www.solarsystemscope.com/textures/download/8k_saturn.jpg) 土星图遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。读取到的实际尺寸分别为 2048×1024、4096×2048，转为 WebP，运行时进行调色、光照与云带扰动。保留站点页脚署名。
+- 两颗行星共用 ringFlow 的差速计算，角速度为观赏性近似。土星用带 mipmap 的径向密度图控制可见环及投影，天王星只变材质内部采样，不旋转时间线坐标。
+- 这次没有接入个人用量、统计接口或近环交互。
+
+## 2026-12-15 · Codex · 土星统计与数据隔离
+
+- 首页固定 18°，详情镜头沿环面上方弧线下降至约 5°。真实环面和近景冰晶继续使用同一透视相机，数据晶体使用同一渲染器的正交绘制阶段。HTML 日期读数与 SVG 回退共享归一化坐标，模型对比采用相同的线性纵轴。无额外常驻动画循环。
+- 只做 Overview 和 Models。服务端取主快照中的今日、近期逐日、月度与累计，旧日期仅补活动时区日历内属于当前统计客户端的观测值。用来源总量，缓存、推理不再重复加。归档有完整标记时省略的分项代表零，无完整标记时保留总量并隐藏分项。未知日期保留时间轴空位。
+- 本机 Vite 开发中间件限制回环地址和同源 GET，响应禁止缓存。仅详情可见时每分钟重读，快照写盘时间作为更新标识。工具内部格式将来可能变化，解析或当月对账失败会保留上次有效数据，首次失败则标注 Demo 并允许重试。正式构建仅使用固定种子样例，不引入按项目归属、会话或费用导出。

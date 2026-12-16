@@ -63,7 +63,7 @@ export const WORLDS: Record<WorldKey, WorldMeta> = {
     catalog: 'SATURN',
     section: 'Tokens',
     heading: 'Token Telemetry',
-    intro: 'Daily and monthly AI usage, rolling trends, and model-by-model token breakdown.',
+    intro: 'An orbital record of intelligence, measured in tokens.',
     route: '/saturn',
     au: 9.54,
     accent: '#eed59b',

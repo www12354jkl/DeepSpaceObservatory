@@ -69,7 +69,13 @@ const routes: RouteRecordRaw[] = [
     path: '/saturn',
     name: 'saturn',
     component: SaturnTokensView,
-    meta: { world: 'saturn', title: 'Saturn · Telemetry — Deep Space Observatory' },
+    meta: { world: 'saturn', detailPath: '/saturn/telemetry', title: 'Saturn · Telemetry — Deep Space Observatory' },
+  },
+  {
+    path: '/saturn/telemetry',
+    name: 'saturn-telemetry',
+    component: SaturnTokensView,
+    meta: { world: 'saturn', detail: true, title: 'Token Telemetry · Saturn — Deep Space Observatory' },
   },
   {
     path: '/uranus',

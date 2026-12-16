@@ -6,7 +6,7 @@ import { useHud, type HudBearing, type HudFrameTelemetry } from '@/composables/u
 import { useSolarClock } from '@/composables/useSolarClock';
 import { useLunarPhase } from '@/composables/useLunarPhase';
 
-type TrackedPlanetKey = 'earth' | 'mars' | 'uranus';
+type TrackedPlanetKey = HudBearing['key'];
 type LockablePlanetKey = TrackedPlanetKey | 'moon';
 
 const WORLD_GLYPHS: Record<WorldKey, string> = {
@@ -20,6 +20,7 @@ const WORLD_GLYPHS: Record<WorldKey, string> = {
 const DEFAULT_BEARINGS: readonly HudBearing[] = [
   { key: 'earth', name: 'Earth', glyph: '♁', color: '#74ceff', bearingDeg: 0 },
   { key: 'mars', name: 'Mars', glyph: '♂', color: '#ff967b', bearingDeg: 256 },
+  { key: 'saturn', name: 'Saturn', glyph: '♄', color: '#eed59b', bearingDeg: 70 },
   { key: 'uranus', name: 'Uranus', glyph: '⛢', color: '#9cd8db', bearingDeg: 312 },
 ];
 
@@ -169,16 +170,19 @@ const compassHeadingRef = ref<HTMLSpanElement | null>(null);
 const bearingRefs: Record<TrackedPlanetKey, HTMLDivElement | null> = {
   earth: null,
   mars: null,
+  saturn: null,
   uranus: null,
 };
 const bearingGlyphRefs: Record<TrackedPlanetKey, HTMLSpanElement | null> = {
   earth: null,
   mars: null,
+  saturn: null,
   uranus: null,
 };
 const bearingNameRefs: Record<TrackedPlanetKey, HTMLSpanElement | null> = {
   earth: null,
   mars: null,
+  saturn: null,
   uranus: null,
 };
 
@@ -332,6 +336,10 @@ function updateLockCalloutText(key: LockablePlanetKey) {
     title = 'LOCK · MARS';
     metric = '1.52 AU · SURFACE OUTPOST';
     action = 'CLICK TO LAND';
+  } else if (key === 'saturn') {
+    title = 'LOCK · SATURN';
+    metric = `${WORLDS.saturn.au.toFixed(2)} AU · GOLDEN HORIZON`;
+    action = 'RING OBSERVATION';
   } else {
     title = 'LOCK · URANUS';
     metric = '19.22 AU · TILT 97.77°';
@@ -387,7 +395,7 @@ function handleHudFrame(frame: HudFrameTelemetry) {
     // Hide the current world's own marker so only other destinations appear
     const activeWorld = currentWorld.value;
     const hiddenBearingKey: TrackedPlanetKey | null =
-      activeWorld === 'earth' || activeWorld === 'mars' || activeWorld === 'uranus'
+      activeWorld === 'earth' || activeWorld === 'mars' || activeWorld === 'uranus' || activeWorld === 'saturn'
         ? activeWorld
         : null;
 
@@ -871,7 +879,7 @@ onBeforeUnmount(() => {
           <polyline ref="lockLeaderRef" class="lock-leader" points="-36.8,36.8 -94,84 -136,84" />
           <circle ref="lockLeaderDotRef" class="lock-leader-dot" cx="-136" cy="84" r="1.8" />
         </svg>
-        <div ref="lockCalloutRef" class="lock-callout">
+        <div ref="lockCalloutRef" class="lock-callout" :data-world="currentWorld">
           <span ref="lockTitleRef" class="lock-title" />
           <span ref="lockMetricRef" class="lock-metric" />
           <span ref="lockActionRef" class="lock-action" />
@@ -1520,6 +1528,11 @@ onBeforeUnmount(() => {
   text-shadow: 0 1px 10px #04070e, 0 0 18px #04070e;
 }
 
+.lock-callout[data-world="saturn"] {
+  background: #080a10bf;
+  padding: 7px 10px;
+  border-right: 1px solid var(--accent);
+}
 .lock-callout.is-right {
   align-items: flex-start;
   text-align: left;

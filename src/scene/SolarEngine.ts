@@ -1,8 +1,11 @@
+import type { PlotFrame } from '../data/telemetryPlot';
+import { SaturnTelemetryScene } from './SaturnTelemetryScene';
+import { SaturnScene, saturnFov, type RingScan } from './SaturnScene';
 import * as THREE from 'three';
 import { LunarSurveyScene } from './LunarSurveyScene';
 import { LunarSurvey } from './LunarSurvey';
 import { createNebulaSky, createOrbiter } from './NebulaSky';
-import type { WorldKey } from '@/config/worlds';
+import { WORLDS, type WorldKey } from '@/config/worlds';
 import type { MarsTargetId } from '@/data/marsProjects';
 import { LUNAR_LABS, type LunarLabId } from '@/data/lunarLabs';
 import { computeLiveLunarPhase, wrapPhase } from '@/composables/useLunarPhase';
@@ -35,6 +38,8 @@ export interface EngineTelemetry {
   flying: boolean;
   marsBlend: number;
   uranusBlend: number;
+  saturnBlend: number;
+  ringElevation: number;
   moonBlend: number;
   spacePan: number;
   flightVelocity: number;
@@ -66,6 +71,7 @@ export interface SolarEngineCallbacks {
   onMarsHoverChange?: (hovering: boolean) => void;
   onUranusHoverChange?: (hovering: boolean) => void;
   onMoonHoverChange?: (hovering: boolean) => void;
+  onRingScan?: (scan: RingScan | null) => void;
   onEarthriseHoverChange?: (hovering: boolean) => void;
   onEarthriseClick?: () => void;
   onPlanetClick?: () => void;
@@ -97,24 +103,26 @@ export interface ScreenPoint {
   visible: boolean;
 }
 
-type SceneIndex = 0 | 1 | 2 | 3;
-const sceneIndex: Record<WorldKey, SceneIndex> = { earth: 0, moon: 3, mars: 1, saturn: 0, uranus: 2 };
+type SceneIndex = 0 | 1 | 2 | 3 | 4;
+const sceneIndex: Record<WorldKey, SceneIndex> = { earth: 0, moon: 3, mars: 1, saturn: 4, uranus: 2 };
 const railIndex: Record<WorldKey, number> = { earth: 0, moon: 0, mars: 1, saturn: 2, uranus: 3 };
-const worldSpacePan: Record<SceneIndex, number> = { 0: 0, 1: 1, 2: -0.72, 3: -0.18 };
+const worldSpacePan: Record<SceneIndex, number> = { 0: 0, 1: 1, 2: -0.72, 3: -0.18, 4: 1.8 };
 
-const BEARING_META: readonly { key: 'earth' | 'mars' | 'uranus'; name: string; glyph: string; color: string }[] = [
+const BEARING_META: readonly { key: 'earth' | 'mars' | 'saturn' | 'uranus'; name: string; glyph: string; color: string }[] = [
   { key: 'earth', name: 'EARTH', glyph: '♁', color: '#74ceff' },
   { key: 'mars', name: 'MARS', glyph: '♂', color: '#ff967b' },
+  { key: 'saturn', name: 'SATURN', glyph: '♄', color: '#eed59b' },
   { key: 'uranus', name: 'URANUS', glyph: '⛢', color: '#9cd8db' },
 ];
 
 // Docked relative azimuth offsets (deg) centered on headingDeg so every non-active world
 // stays cleanly separated and readable on the compass tape while respecting 3D spatial layout.
-const DOCK_BEARING_OFFSETS: Record<SceneIndex, readonly [number, number, number]> = {
-  0: [0, 38, -34],   // Earth dock: Uranus left (-34°), Mars right (+38°)
-  1: [-38, 0, 34],   // Mars dock: Earth left (-38°), Uranus right (+34°)
-  2: [36, -32, 0],   // Uranus dock: Mars left (-32°), Earth right (+36°)
-  3: [-14, 34, -40], // Luna dock: Earth nearby left (-14°), Mars right (+34°), Uranus far left (-40°)
+const DOCK_BEARING_OFFSETS: Record<SceneIndex, Record<HudBearing['key'], number>> = {
+  0: { earth: 0, mars: 38, saturn: 70, uranus: -34 },
+  1: { earth: -38, mars: 0, saturn: 34, uranus: 66 },
+  2: { earth: 36, mars: -65, saturn: -32, uranus: 0 },
+  3: { earth: -14, mars: 34, saturn: 66, uranus: -46 },
+  4: { earth: -68, mars: -34, saturn: 0, uranus: 35 },
 };
 
 // Selenographic coordinates mapped onto Three.js SphereGeometry's equirectangular UV
@@ -147,7 +155,7 @@ interface UranusMoon {
 }
 
 interface SceneWorld {
-  key: 'earth' | 'mars' | 'uranus' | 'moon';
+  key: 'earth' | 'mars' | 'saturn' | 'uranus' | 'moon';
   au: number;
   rim: number;
   flareColor: number;
@@ -323,7 +331,7 @@ export class SolarEngine {
 
   private readonly baseFov = 42;
   private readonly earthSun = getSeasonalEarthSun();
-  private readonly worlds: [SceneWorld, SceneWorld, SceneWorld, SceneWorld];
+  private readonly worlds: [SceneWorld, SceneWorld, SceneWorld, SceneWorld, SceneWorld];
   private readonly lightUniform = { value: new THREE.Vector3() };
   private readonly moonLightUniform = { value: new THREE.Vector3(0.75, 0.20, 0.63).normalize() };
   private readonly moonEarthshineUniform = { value: 0.48 };
@@ -356,6 +364,8 @@ export class SolarEngine {
   private readonly ringSunDirection = new THREE.Vector3();
   private uranusRings: THREE.Mesh | null = null;
   private readonly ringTimelineDirection = new THREE.Vector2();
+  private readonly ringClock = { value: 0 };
+  private readonly ringStrength = { value: 1 };
   private readonly ringTimelineStrength = { value: 0 };
   private readonly timelinePoint = new THREE.Vector3();
   private readonly timelineCameraPosition = new THREE.Vector3();
@@ -433,9 +443,13 @@ export class SolarEngine {
     pos: THREE.Vector3;
     target: THREE.Vector3;
     velocity: THREE.Vector3;
+    light: THREE.Vector3;
+    roll: number;
     fov: number;
     marsBlend: number;
     uranusBlend: number;
+    saturnBlend: number;
+    nearRing: number;
     moonBlend: number;
     spacePan: number;
     au: number;
@@ -444,8 +458,20 @@ export class SolarEngine {
   private railFrom = 0;
   private railTo = 0;
   private currentAu = 1;
+  private currentRoll = 0;
   private currentMarsBlend = 0;
   private currentUranusBlend = 0;
+  private saturn?: SaturnScene;
+  private plot: PlotFrame | null = null;
+  private telemetryScene?: SaturnTelemetryScene;
+
+  setTelemetryPlot(plot: PlotFrame | null) {
+    this.plot = plot;
+    if (this.ready && this.motionQuery.matches) this.render(0);
+  }
+  private hoveringSaturn = false;
+  private currentSaturnBlend = 0;
+  private nearRing = 0;
   private currentMoonBlend = 0;
   private currentSpacePan = 0;
   private detailMode = false;
@@ -539,6 +565,11 @@ export class SolarEngine {
         y: -3.24,
         z: 15.0,
         radius: 0.62,
+      },
+      {
+        key: 'saturn', au: WORLDS.saturn.au, rim: 0xeed59b, flareColor: 0xffe5ae,
+        lightDir: new THREE.Vector3(-.85, .032, .19).normalize(),
+        tilt: .23, spin: 0, x: 23, y: 2, z: -18, radius: 1.42,
       },
     ];
     this.lightUniform.value.copy(this.worlds[0].lightDir);
@@ -951,7 +982,12 @@ export class SolarEngine {
         this.worldGroups.push(group);
 
         let globe: THREE.Mesh;
-        if (world.key === 'moon') {
+        if (world.key === 'saturn') {
+          this.saturn = new SaturnScene(group, () => {
+            if (!this.disposed && this.motionQuery.matches && this.destination === 4) this.render(0);
+          });
+          globe = this.saturn.globe;
+        } else if (world.key === 'moon') {
           const moonMat = new THREE.ShaderMaterial({
             uniforms: {
               day: { value: moonDay },
@@ -1068,7 +1104,7 @@ export class SolarEngine {
       // 稀疏 3D 迎面微光星尘（顶点色头亮尾淡）
       const innerStreaks = 96;
       const streakCount = innerStreaks + 48;
-      const exclusions = this.worlds.map(world => ({ pos: this.worldPosition(world), radius: world.radius + 0.95 }));
+      const exclusions = this.worlds.map(world => ({ pos: this.worldPosition(world), radius: world.key === 'saturn' ? world.radius * 2.35 : world.radius + 0.95 }));
       this.streakAnchors = Array.from({ length: streakCount }, (_, index) => {
         const inner = index < innerStreaks;
         let p: THREE.Vector3;
@@ -1105,6 +1141,7 @@ export class SolarEngine {
       this.scene.add(this.streaks);
 
       this.ready = true;
+      if (this.destination === 4) this.saturn?.prepare(this.renderer, this.camera);
       this.motionQuery.addEventListener('change', this.handleMotionChange);
       this.resize(window.innerWidth, window.innerHeight);
       this.startLoop();
@@ -1141,6 +1178,8 @@ export class SolarEngine {
         planetRadius: { value: world.radius },
         timelineDirection: { value: this.ringTimelineDirection },
         timelineStrength: this.ringTimelineStrength,
+        flowSeconds: this.ringClock,
+        flowStrength: this.ringStrength,
       },
       vertexShader: URANUS_RING_VERTEX_SHADER,
       fragmentShader: URANUS_RING_FRAGMENT_SHADER,
@@ -1284,12 +1323,13 @@ export class SolarEngine {
   setDetailMode(detail: boolean, immediate = false): void {
     if (detail === this.detailMode && !immediate) return;
     this.detailMode = detail;
+    if (detail && this.destination === 4) this.clearHover();
     this.stopMoonSpin();
     if (!detail) this.detailPointer.set(0, 0);
     this.detailTransition = { from: this.detailPosition, elapsed: 0 };
     if (immediate || this.motionQuery.matches) {
       this.detailPosition = Number(detail);
-      this.detailTransition.elapsed = 0.85;
+      this.detailTransition.elapsed = 1.12;
       this.render(0);
     }
   }
@@ -1319,6 +1359,8 @@ export class SolarEngine {
       this.callbacks.onEarthHoverChange?.(false);
     }
     if (blocked) {
+      this.resetRingScan();
+      this.hoveringSaturn = false;
       this.updateMarsHover(false);
       this.uranusPointer = null;
       this.updateUranusHover(false);
@@ -1329,8 +1371,15 @@ export class SolarEngine {
     if (this.motionQuery.matches) this.render(0);
   }
 
+  private resetRingScan() {
+    this.saturn?.clearScan(true);
+    this.callbacks.onRingScan?.(null);
+  }
+
   clearHover(): void {
-    let changed = false;
+    this.resetRingScan();
+    let changed = this.hoveringSaturn;
+    this.hoveringSaturn = false;
     if (!this.draggingEarth && this.lastHoverEarth) {
       this.lastHoverEarth = false;
       this.callbacks.onEarthHoverChange?.(false);
@@ -1354,7 +1403,7 @@ export class SolarEngine {
       this.updateEarthriseHover(false);
       changed = true;
     }
-    if (changed && this.motionQuery.matches) this.render(0);
+    if ((changed || this.destination === 4) && this.motionQuery.matches) this.render(0);
   }
 
   private canDragEarth(): boolean {
@@ -1371,14 +1420,18 @@ export class SolarEngine {
     return this.canDragEarth() && this.hitsGlobe(0, clientX, clientY);
   }
 
-  private hitsGlobe(index: SceneIndex, clientX: number, clientY: number): boolean {
-    const globe = this.globes[index];
-    if (!globe) return false;
+  private aimPointer(clientX: number, clientY: number) {
     this.pointerNdc.set(
       (clientX / window.innerWidth) * 2 - 1,
       -(clientY / window.innerHeight) * 2 + 1,
     );
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+  }
+
+  private hitsGlobe(index: SceneIndex, clientX: number, clientY: number): boolean {
+    const globe = this.globes[index];
+    if (!globe) return false;
+    this.aimPointer(clientX, clientY);
     return this.raycaster.intersectObject(globe, false).length > 0;
   }
 
@@ -1486,7 +1539,28 @@ export class SolarEngine {
     return true;
   }
 
+  overRing(x: number, y: number) {
+    if (!this.ready || !this.saturn || this.destination !== 4 || this.routeFrom !== this.routeTo ||
+        this.detailMode || this.dragInteractiveBlocked) return false;
+    this.aimPointer(x,y);
+    const hit = this.saturn.pick(this.raycaster, false);
+    return !!hit && hit !== 'globe';
+  }
+
   handlePointerMove(clientX: number, clientY: number, isOverUi: boolean, time = performance.now()): void {
+    if (this.ready && this.saturn && this.destination === 4 && !this.detailMode && this.routeFrom === this.routeTo) {
+      this.aimPointer(clientX, clientY);
+      const hit = isOverUi || this.dragInteractiveBlocked ? null : this.saturn.pick(this.raycaster);
+      this.hoveringSaturn = hit === 'globe';
+      if (!hit || hit === 'globe') {
+        this.saturn.clearScan();
+        this.callbacks.onRingScan?.(null);
+      } else {
+        this.callbacks.onRingScan?.({ ...hit, x: clientX, y: clientY });
+      }
+      if (this.motionQuery.matches) this.render(0);
+      return;
+    }
     const moonPtr = this.moonPointer;
     if (moonPtr) {
       const wasDragging = moonPtr.dragged;
@@ -1717,6 +1791,12 @@ export class SolarEngine {
   resize(width: number, height: number): void {
     if (!this.renderer || width <= 0 || height <= 0) return;
     this.camera.aspect = width / height;
+    this.resetRingScan();
+    this.hoveringSaturn = false;
+    if (this.ready) {
+      const compact = width <= 760;
+      this.saturn?.frame(this.getDockPose(4, compact, this.camera.aspect).pos, compact);
+    }
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
     this.renderer.setSize(width, height, false);
@@ -1739,6 +1819,9 @@ export class SolarEngine {
       this.dockAtDestination();
       return false;
     }
+    this.hoveringSaturn = false;
+    this.resetRingScan();
+    if (nextIdx === 4 && this.renderer) this.saturn?.prepare(this.renderer, this.camera);
     if (nextIdx === 1) {
       void this.ensureMarsTexture();
     } else if (nextIdx === 0 || nextIdx === 3) {
@@ -1776,10 +1859,14 @@ export class SolarEngine {
         pos: this.camPos.clone(),
         target: this.lookTarget.clone(),
         velocity: this.camVelocity.clone().clampLength(0, 20),
+        light: this.lightUniform.value.clone(),
+        roll: this.currentRoll,
         fov: this.camera.fov,
         marsBlend: this.currentMarsBlend,
         uranusBlend: this.currentUranusBlend,
         moonBlend: this.currentMoonBlend,
+        saturnBlend: this.currentSaturnBlend,
+        nearRing: this.nearRing,
         spacePan: this.currentSpacePan,
         au: this.currentAu,
       } : null;
@@ -1811,6 +1898,11 @@ export class SolarEngine {
 
   private completeFlight(dt: number): void {
     const wasFlying = this.routeFrom !== this.routeTo;
+    if (wasFlying && this.destination===4 && this.detailMode && !this.motionQuery.matches) {
+      // History can navigate straight to the dashboard. Begin the dive only after docking.
+      this.detailPosition = 0;
+      this.detailTransition = { from: 0, elapsed: 0 };
+    }
     this.dockAtDestination();
     this.render(dt);
     if (wasFlying) {
@@ -1860,15 +1952,17 @@ export class SolarEngine {
     const detailZoom = compact
       ? (moon ? Math.min(0.30, aspect * 0.58) : Math.min(0.235, aspect * 0.47))
       : (moon ? Math.min(0.52, aspect * .34) : 0.55);
-    const zoom = lerp(coverZoom, detailZoom, d);
+    const saturn = worldIdx === 4;
+    const zoom = saturn ? (compact ? Math.min(.43, aspect * .82) : Math.min(.93, aspect * .56))
+      : lerp(coverZoom, detailZoom, d);
     const frame = world.radius / zoom;
     const coverX = compact ? (uranus || moon ? 0.0 : 0.17) : earth ? 0.78 : uranus ? 0.41 : moon ? 0.45 : 0.72;
     const coverY = compact ? (uranus ? -0.58 : moon ? -0.44 : -0.29) : earth ? 0.27 : uranus ? 0.02 : moon ? -0.02 : 0.11;
     const detailX = compact ? 0 : (moon ? -0.55 : -0.82);
     const detailY = compact ? (moon ? -0.58 : -0.63) : 0.02;
-    const offset = lerp(coverX, detailX, d) * aspect;
-    const offsetY = lerp(coverY, detailY, d);
-    const dist = frame / Math.tan(THREE.MathUtils.degToRad(this.baseFov / 2));
+    const offset = (saturn ? (compact ? .05 : .63) : lerp(coverX, detailX, d)) * aspect;
+    const offsetY = saturn ? (compact ? -.29 : -.057) : lerp(coverY, detailY, d);
+    const dist = frame / Math.tan(THREE.MathUtils.degToRad((saturn ? saturnFov : this.baseFov) / 2));
     const pos = new THREE.Vector3(
       world.x - offset * frame,
       world.y + offsetY * frame,
@@ -1884,7 +1978,9 @@ export class SolarEngine {
     const to = this.worldPosition(this.worlds[this.routeTo]);
     from.z -= 0.6;
     to.z -= 0.6;
-    const control = this.routeFrom === 2 || this.routeTo === 2
+    const control = this.routeFrom === 4 || this.routeTo === 4
+      ? from.clone().lerp(to, .5).add(new THREE.Vector3(0, -3, 3))
+      : this.routeFrom === 2 || this.routeTo === 2
       ? from.clone().lerp(to, 0.5).add(new THREE.Vector3(0, -2.5, 2.8))
       : this.routeFrom === 3 || this.routeTo === 3
         ? from.clone().lerp(to, 0.5).add(new THREE.Vector3(-1.4, -0.9, 0.8))
@@ -1970,8 +2066,10 @@ export class SolarEngine {
     const toWorld = this.worlds[this.routeTo];
     this.updateSurvey(dt, !flying && this.destination === 3);
     const detail = this.detailTransition;
-    detail.elapsed = Math.min(0.85, detail.elapsed + dt);
-    this.detailPosition = lerp(detail.from, Number(this.detailMode), smootherstep(detail.elapsed, 0, 0.85));
+    const duration = this.destination === 4 ? 1.12 : .85;
+    detail.elapsed = Math.min(duration, detail.elapsed + dt);
+    const delay = this.destination === 4 && !this.detailMode ? .2 : 0;
+    this.detailPosition = lerp(detail.from, Number(this.detailMode), smootherstep(detail.elapsed, delay, duration));
     this.updateUranusDetailMotion(
       dt,
       !flying && (this.logicalWorld === 'uranus' || this.logicalWorld === 'moon'),
@@ -1988,15 +2086,21 @@ export class SolarEngine {
     const fromUranus = this.launch?.uranusBlend ?? Number(this.routeFrom === 2);
     const toUranus = Number(this.routeTo === 2);
     const uranusBlend = lerp(fromUranus, toUranus, s);
+    const saturnBlend = lerp(this.launch?.saturnBlend ?? Number(this.routeFrom === 4), Number(this.routeTo === 4), s);
+    const saturnPresence = smootherstep(saturnBlend, .01, .48);
+    this.worldGroups[4].visible = saturnPresence > .001;
+    if (this.worldGroups[4].visible) {
+      this.worldGroups[4].scale.setScalar(this.worlds[4].radius * saturnPresence);
+    }
     const fromMoon = this.launch?.moonBlend ?? Number(this.routeFrom === 3);
     const toMoon = Number(this.routeTo === 3);
     const moonBlend = lerp(fromMoon, toMoon, s);
 
     // Smoothly recede Mars & Uranus into distant starlight as the camera enters cislunar space
     // so they never abruptly pop out on arrival or pop in on departure.
-    const moonFadeMask = smootherstep(moonBlend, 0.0, 0.14);
-    const marsPresence = lerp(1, smootherstep(marsBlend, 0.26, 0.82), moonFadeMask);
-    const uranusPresence = lerp(1, smootherstep(uranusBlend, 0.26, 0.82), moonFadeMask);
+    const outerWorldMask = Math.min(1, smootherstep(moonBlend, 0.0, 0.14) + smootherstep(saturnBlend, .78, .99));
+    const marsPresence = lerp(1, smootherstep(marsBlend, 0.26, 0.82), outerWorldMask);
+    const uranusPresence = lerp(1, smootherstep(uranusBlend, 0.26, 0.82), outerWorldMask);
     const cislunarHop =
       (this.routeFrom === 0 && this.routeTo === 3) ||
       (this.routeFrom === 3 && this.routeTo === 0);
@@ -2211,6 +2315,8 @@ export class SolarEngine {
       this.lookTarget.y += y;
     }
 
+    const nearRing = !flying && this.destination === 4 ? this.detailPosition : 0;
+    const ringFov = nearRing && this.saturn ? this.saturn.approach(this.camPos, this.lookTarget, nearRing, aspect) : saturnFov;
     if (this.surveyZoom > 0) this.focusSurveySite();
     if (this.hasInitializedCam && dt > 0.0001) {
       this.camVelocity.subVectors(this.camPos, this.prevCamPos).divideScalar(dt);
@@ -2220,9 +2326,11 @@ export class SolarEngine {
     this.prevCamPos.copy(this.camPos);
     this.hasInitializedCam = true;
 
-    const nextFov = this.baseFov + (narrowUranusFlight ? 22 : 13.5) * warpFactor +
-      (this.launch ? (this.launch.fov - this.baseFov) * (1 - s) : 0);
-    if (Math.abs(this.camera.fov - nextFov) > 0.02) {
+    const dockFov = lerp(this.baseFov, ringFov, saturnBlend);
+    const launchFov = this.launch ? lerp(this.baseFov, saturnFov, this.launch.saturnBlend) : this.baseFov;
+    const nextFov = dockFov + (narrowUranusFlight ? 22 : 13.5) * warpFactor +
+      (this.launch ? (this.launch.fov - launchFov) * (1 - s) : 0);
+    if (Math.abs(this.camera.fov - nextFov) > (flying ? 0.02 : 0)) {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
     }
@@ -2230,12 +2338,15 @@ export class SolarEngine {
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.lookTarget);
 
-    let rollRad = 0;
+    let rollRad = nearRing * .30;
+    if (nearRing) this.camera.rotateZ(rollRad);
     if (flying) {
       const dir = this.routeTo > this.routeFrom ? 1 : -1;
-      rollRad = dir * 0.052 * Math.sin(Math.PI * s);
+      rollRad = dir * 0.052 * Math.sin(Math.PI * s) + (this.launch?.roll ?? 0) * (1 - s);
       this.camera.rotateZ(rollRad);
     }
+
+    this.currentRoll = rollRad;
 
     // 地球 1× 真实天文钟自转更新
     if (this.solarMode === 'slow' && !this.motionQuery.matches) {
@@ -2255,7 +2366,7 @@ export class SolarEngine {
       this.globes[0].rotation.y = this.localHourToEarthSpin(this.smoothSolarHour);
     }
 
-    this.tempLight.copy(fromWorld.lightDir).lerp(toWorld.lightDir, s).normalize();
+    this.tempLight.copy(this.launch?.light ?? fromWorld.lightDir).lerp(toWorld.lightDir, s).normalize();
     if (flying) {
       const sweepAngle = Math.sin(Math.PI * s) * (this.routeTo > this.routeFrom ? 0.26 : -0.26);
       this.tempSweepLight
@@ -2272,7 +2383,13 @@ export class SolarEngine {
         this.lightUniform.value.lerp(this.tempSweepLight.set(0.84, 0.20, -0.46).normalize(), this.detailPosition).normalize();
       }
     }
+    if (nearRing) this.lightUniform.value.lerp(this.tempSweepLight.set(-.46,.32,-.84).normalize(), nearRing).normalize();
     this.ringSunDirection.copy(this.lightUniform.value).applyQuaternion(this.camera.quaternion);
+    const leavingRing = this.nearRing > 0;
+    this.nearRing = flying ? (this.launch?.nearRing ?? 0)*(1-s) : nearRing;
+    if (this.worldGroups[4].visible || leavingRing) this.saturn?.update(this.camera, this.ringSunDirection, dt, this.motionQuery.matches, this.nearRing);
+    if (!this.motionQuery.matches && (flying || this.destination === 2)) this.ringClock.value += dt;
+    this.ringStrength.value = 1 - .75 * this.detailPosition;
     this.updateUranusTimeline(dt, !compact && aspect >= 1.1 && !flying &&
       this.logicalWorld === 'uranus' && this.detailMode && this.detailPosition > 0.999 &&
       !this.dragInteractiveBlocked);
@@ -2306,14 +2423,17 @@ export class SolarEngine {
         continue;
       }
       const dist = this.camera.position.distanceTo(sprite.position);
-      const farGlow = smoothstep(dist, world.radius * 8.2, world.radius * 13.0);
+      const relativeSize = world.key === 'saturn'
+        ? world.radius * Math.tan(this.baseFov * Math.PI / 360) / Math.tan(this.camera.fov * Math.PI / 360)
+        : world.radius;
+      const farGlow = smoothstep(dist, relativeSize * 8.2, relativeSize * 13.0);
       // The screen-space flare bypasses depth testing. Fade it before lunar occultation
       // and melt it out smoothly alongside receding planets during cislunar transitions.
       const worldPresence = world === marsWorld
         ? marsPresence
         : world === this.worlds[2]
           ? uranusPresence
-          : world === this.worlds[3]
+          : world === this.worlds[4] ? saturnPresence : world === this.worlds[3]
             ? moonPresence
             : 1;
       const flareVisibility = (world === home ? 1 - earthrise : 1) * smoothstep(worldPresence, 0.0, 0.22);
@@ -2383,6 +2503,7 @@ export class SolarEngine {
     this.currentMarsBlend = marsBlend;
     this.currentUranusBlend = uranusBlend;
     this.currentMoonBlend = moonBlend;
+    this.currentSaturnBlend = saturnBlend;
     this.currentSpacePan = spacePan;
     if (flying) this.railPosition = lerp(this.railFrom, this.railTo, s);
     if (this.logicalWorld === 'uranus' && !this.satellitesPaused) this.satelliteElapsed += dt;
@@ -2441,6 +2562,7 @@ export class SolarEngine {
     const getDockedHeading = (idx: SceneIndex): number => {
       if (idx === 0) return wrap360(facingLongitude);
       if (idx === 1) return wrap360(THREE.MathUtils.radToDeg(this.globes[1]?.rotation.y ?? this.worlds[1].spin));
+      if (idx === 4) return 180;
       if (idx === 3) return wrap360(THREE.MathUtils.radToDeg(this.moonYaw + Math.PI / 2) + 180);
       return wrap360(THREE.MathUtils.radToDeg(this.uranusSpinAngle));
     };
@@ -2467,14 +2589,14 @@ export class SolarEngine {
     }
     const headingDeg = this.currentHeadingDeg;
 
-    const bearings: HudBearing[] = BEARING_META.map((meta, index) => {
-      const idx = index as 0 | 1 | 2;
+    const bearings: HudBearing[] = BEARING_META.map(meta => {
+      const idx = sceneIndex[meta.key];
       let offsetDeg: number;
       if (!flying) {
-        offsetDeg = DOCK_BEARING_OFFSETS[this.destination][idx];
+        offsetDeg = DOCK_BEARING_OFFSETS[this.destination][meta.key];
       } else {
-        const startOff = DOCK_BEARING_OFFSETS[this.routeFrom][idx];
-        const endOff = DOCK_BEARING_OFFSETS[this.routeTo][idx];
+        const startOff = DOCK_BEARING_OFFSETS[this.routeFrom][meta.key];
+        const endOff = DOCK_BEARING_OFFSETS[this.routeTo][meta.key];
         if (idx === this.routeTo) {
           const w = this.worlds[idx];
           const worldAz = THREE.MathUtils.radToDeg(
@@ -2514,6 +2636,8 @@ export class SolarEngine {
         lockedIndex = 2;
       } else if (this.logicalWorld === 'moon' && this.destination === 3 && this.lastHoverMoon && !this.moonPointer) {
         lockedIndex = 3;
+      } else if (this.destination === 4 && this.hoveringSaturn) {
+        lockedIndex = 4;
       }
 
       if (lockedIndex !== null) {
@@ -2545,6 +2669,8 @@ export class SolarEngine {
       marsBlend,
       uranusBlend,
       moonBlend,
+      saturnBlend,
+      ringElevation: this.saturn?.elevation ?? 18,
       spacePan,
       flightVelocity,
       marsVelocity,
@@ -2573,7 +2699,7 @@ export class SolarEngine {
       sky.cursor.value.copy(this.skyCursor);
       sky.pan.value = spacePan;
       sky.surge.value = warpFactor;
-      sky.tint.value.set(marsBlend, uranusBlend, moonBlend);
+      sky.tint.value.set(marsBlend, uranusBlend, moonBlend, saturnBlend);
       if (this.orbiterSunLight) {
         this.orbiterSunLight.position.copy(this.ringSunDirection).multiplyScalar(6);
       }
@@ -2598,6 +2724,13 @@ export class SolarEngine {
     }
     if (!this.surveyScene?.coversOrbit(this.surveyZoom)) this.renderer.render(this.scene, this.camera);
     this.surveyScene?.render(this.renderer, aspect, this.surveyZoom, dt, this.motionQuery.matches);
+    if (nearRing > 0 && !flying) {
+      if (this.plot && nearRing >= .95) this.telemetryScene ??= new SaturnTelemetryScene();
+      this.telemetryScene?.render(this.renderer, this.plot, dt, this.motionQuery.matches, !!this.plot && this.detailMode && nearRing >= .95);
+    } else if (this.telemetryScene) {
+      this.telemetryScene.dispose();
+      this.telemetryScene = undefined;
+    }
   }
 
   private updateUranusDetailMotion(dt: number, docked: boolean, compact: boolean): void {
@@ -2773,6 +2906,10 @@ export class SolarEngine {
     this.surveyScene?.dispose();
     this.surveyScene = undefined;
     this.marsOutpost?.dispose();
+    this.telemetryScene?.dispose();
+    this.telemetryScene = undefined;
+    this.saturn?.dispose();
+    this.saturn = undefined;
     this.renderer?.dispose();
     this.renderer = null;
     if (this.moonUpgradeTimer !== null) window.clearTimeout(this.moonUpgradeTimer);

@@ -1,3 +1,4 @@
+import { ringFlow } from './ringFlow';
 export const PLANET_VERTEX_SHADER = /* glsl */ `
   varying vec2 surfaceUv;
   varying vec3 surfaceNormal;
@@ -243,6 +244,9 @@ export const URANUS_RING_FRAGMENT_SHADER = /* glsl */ `
   uniform float planetRadius;
   uniform vec2 timelineDirection;
   uniform float timelineStrength;
+  uniform float flowSeconds;
+  uniform float flowStrength;
+  ${ringFlow}
   float band(float at, float width) {
     float d = (ringRadius - at) / width;
     return exp(-d * d);
@@ -259,7 +263,12 @@ export const URANUS_RING_FRAGMENT_SHADER = /* glsl */ `
       0.21 * band(1.632, 0.005) +
       0.46 * band(1.735, 0.0115) +
       0.085 * band(1.795, 0.0055);
-    float density = dustVeil + fineRings;
+    float time = flowSeconds * .4;
+    float a = atan(ringPlanePosition.y, ringPlanePosition.x);
+    float flow = iceFlow(a, ringRadius, time);
+    float wake = iceWake(a,ringRadius,1.578,.009,time,2.9)
+               + iceWake(a,ringRadius,1.735,.016,time,.5);
+    float density = dustVeil + fineRings * (1. + flowStrength * (.44 * flow + .73 * wake));
 
     float axial = dot(ringPosition, sunDirection);
     float shadowDistance = length(ringPosition - axial * sunDirection) / planetRadius;

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test:telemetry": "node --experimental-strip-types --test tests/telemetry.test.mjs",
     "build": "vue-tsc -b && vite build",
     "typecheck": "vue-tsc -b --noEmit",
     "preview": "vite preview"

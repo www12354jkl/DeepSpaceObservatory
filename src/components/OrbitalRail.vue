@@ -49,7 +49,7 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
         type="button"
         class="rail-node"
         :class="['is-' + planet.key]"
-        :disabled="!sceneReady && planet.key !== 'saturn'"
+        :disabled="!sceneReady"
         :aria-pressed="currentWorld === planet.key"
         :aria-current="currentWorld === planet.key ? 'page' : undefined"
         @click="go(planet.key)"

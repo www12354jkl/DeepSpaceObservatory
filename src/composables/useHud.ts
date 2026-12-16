@@ -3,7 +3,7 @@ import { readonly, ref } from 'vue';
 export type HudMode = 'minimal' | 'tactical' | 'clean';
 
 export interface HudBearing {
-  key: 'earth' | 'mars' | 'uranus';
+  key: 'earth' | 'mars' | 'saturn' | 'uranus';
   name: string;
   glyph: string;
   color: string;
@@ -11,7 +11,7 @@ export interface HudBearing {
 }
 
 export interface HudLockedPlanet {
-  key: 'earth' | 'moon' | 'mars' | 'uranus';
+  key: 'earth' | 'moon' | 'mars' | 'saturn' | 'uranus';
   x: number;
   y: number;
   radiusPx: number;

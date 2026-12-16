@@ -191,8 +191,8 @@ const saturnHoverPayload: HoveredTarget = {
   orbitKey: 'saturn',
   isSatellite: false,
   label: 'Saturn',
-  metric: '9.58 AU',
-  summary: 'AI Token Telemetry · Planned 3D Rings',
+  metric: `${WORLDS.saturn.au.toFixed(2)} AU`,
+  summary: 'AI Token Telemetry · Golden Horizon',
   color: WORLD_COLORS.saturn,
 };
 
@@ -822,7 +822,7 @@ onBeforeUnmount(() => {
 
             <!-- 土星 -->
             <div
-              class="orbit is-major is-planned is-saturn"
+              class="orbit is-major is-saturn"
               :class="{ 'is-highlighted': hoveredTarget?.orbitKey === 'saturn' }"
               style="--orbit: 40; --ring-order: 6; --body-color: #e8d29a; --disc: 13.5px"
               data-phase="112"
@@ -1022,7 +1022,7 @@ onBeforeUnmount(() => {
           <div class="dir-group">
             <button
               type="button"
-              class="dir-card is-planned-card"
+              class="dir-card"
               :class="{
                 'is-current': isCurrentLocation('saturn'),
                 'is-active': hoveredTarget?.navId === 'saturn',
@@ -1684,11 +1684,6 @@ h2 {
 
 .orbit.is-major::before {
   border-color: #a9c4e654;
-}
-
-.orbit.is-planned::before {
-  border-color: #a9c4e63b;
-  border-style: dashed;
 }
 
 .solar-system.has-hover .orbit::before {

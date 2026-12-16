@@ -29,9 +29,18 @@
 - 真实朔望月相仪（`useLunarPhase.ts`、`LunarPhaseControl.vue`）驱动 360° 实时晨昏线与冷蓝地照，搭配月球专属银白色星云。
 - 3 处真实月面环形山 3D→2D 投影信标与左移冷银光学玻璃实验舱（`/moon/lab`，含轻量 SVG 实时参数占位原型与工程笔记）。
 
-### 阶段 5 · 土星观测台 Saturn · Tokens（待规划）
-- 设计并实现土星三维环带飞入视角与 `/saturn` 路由视觉体系（当前 `src/views/SaturnTokensView.vue` 为占位页）。
-- 接入 Token / AI 观测统计展示面板与对应星云色温、HUD 锁定联动。
+### 阶段 5 · 土星观测台 Saturn · Tokens（黄金地平线已上线到本地预览）
+- [x] 对比 [18° 黄金地平线](concepts/saturn/01-golden-horizon.png) 与 [5° 掠环者](concepts/saturn/02-ring-skimmer.png)，统一 16:10 画幅与 HUD 布局。
+- [x] Phase 1 · 独立土星场景、分级贴图、18° 停泊构图。
+- [x] Phase 2 · 分层差速星环、冰晶与双向投影。
+- [x] Phase 3 · 天王星竖环细流、详情减弱、保留时间线锚点。
+- [x] Phase 4 · 暖金星云、HUD、星图、星际飞行与响应式回归。
+- [x] 六处环带悬停扫描。
+- [x] [冰晶观测台](concepts/saturn/03-crystal-telemetry.png) · 本机 Token Monitor 适配、分项对账与独立演示数据。
+- [x] 点击环带或 Explore the Rings 进入 5° 掠环镜头，Esc 先收起提示，再返回轨道。
+- [x] Overview · 7/30/90 天冰晶曲线、日期定位、统计分项与记录缺口。
+- [x] Models · 占比、单模型趋势与双曲线对比。
+- [x] 响应式、减少动态、WebGL 回退与星图跳转回归。
 
 ### 阶段 6 · 内容管线与实验模块深化（后续规划）
 - 深化月球实验舱内 3 个模块的独立交互实验（GLSL 实时晨昏线画布、RK4 地月引力弹弓沙盒、可调控制点贝塞尔曲线实验室）。

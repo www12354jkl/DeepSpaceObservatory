@@ -4,4 +4,4 @@
 
 - `notes/`：火星 · Obsidian 公开笔记（Markdown）。计划支持在 frontmatter 中通过 `satellite: true` 标记精选文章，自动升空挂到火星卫星轨上。
 - `projects/`：月球 · 项目与互动小实验清单。
-- `tokens/`：土星 · AI Token 消耗统计数据（JSON）。
+- `tokens/`：土星 · 固定种子的合成演示数据。仅开发环境通过同源回环接口在内存读取 Token Monitor 的统计字段。不要将个人数据复制到此目录。

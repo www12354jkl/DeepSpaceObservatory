@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from 'vue';
+import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from 'vue';
 import { useRoute } from 'vue-router';
 import { WORLDS, type WorldKey } from '@/config/worlds';
 import SpaceCanvas from '@/components/SpaceCanvas.vue';
@@ -24,7 +24,10 @@ import { getLunarLab, isLunarLabId, type LunarLabId } from '@/data/lunarLabs';
 import type { MarsTargetId } from '@/data/marsProjects';
 import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { MarsSurfacePhase } from '@/scene/SolarEngine';
+import type { PlotFrame } from '@/data/telemetryPlot';
 
+const telemetryPlot = shallowRef<PlotFrame | null>(null);
+const SaturnDashboard = defineAsyncComponent(() => import('@/views/SaturnDashboard.vue'));
 const route = useRoute();
 const { closeDetail } = useOrbitalView();
 const { hudMode, cycleHudMode } = useHud();
@@ -108,7 +111,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function handleDetailEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || !isDetailView.value || isStarMapOpen.value ||
+  if (event.defaultPrevented || event.key !== 'Escape' || !isDetailView.value || isStarMapOpen.value ||
       document.querySelector('dialog.star-map[open]')) return;
   closeDetail();
 }
@@ -133,6 +136,8 @@ onBeforeUnmount(() => {
 const activeView = computed(() => VIEW_MAP[renderedWorld.value]);
 const activeWorldMeta = computed(() => WORLDS[currentWorld.value]);
 const showDetail = computed(() => isDetailView.value && !isFlying.value && renderedWorld.value === currentWorld.value);
+const showTelemetry = computed(() => showDetail.value && currentWorld.value === 'saturn');
+watch(showTelemetry, active => { if (!active) telemetryPlot.value = null; });
 const activeLunarSurvey = computed<LunarLabId | null>(() => {
   if (!showDetail.value || currentWorld.value !== 'moon') return null;
   const raw = route.hash.replace(/^#/, '');
@@ -177,6 +182,7 @@ const plateCatalogText = computed(() => {
 
 <template>
   <SpaceCanvas
+    :plot="showTelemetry && !isHudClean && !isStarMapOpen ? telemetryPlot : null"
     :survey-site="activeLunarSurvey"
     :terminator-params="terminatorParams"
     @survey-zoom="surveyZoom = $event"
@@ -196,6 +202,7 @@ const plateCatalogText = computed(() => {
       'is-map-open': isStarMapOpen,
       'is-detail': showDetail || surveyZoom > 0,
       'is-hud-clean': isHudClean,
+      'is-saturn': currentWorld === 'saturn',
     }"
   >
     <ObservatoryHud v-show="showOrbitUi" class="shell-fg" />
@@ -213,8 +220,8 @@ const plateCatalogText = computed(() => {
         </div>
       </div>
 
-      <p v-if="sceneError" class="status-msg" role="status">{{ sceneError }}</p>
-      <p v-else-if="!sceneReady" class="status-msg" role="status">Loading planetary scene…</p>
+      <p v-if="sceneError && !showTelemetry" class="status-msg" role="status">{{ sceneError }}</p>
+      <p v-else-if="!sceneReady && !showTelemetry" class="status-msg" role="status">Loading planetary scene…</p>
     </main>
 
     <MarsSurfaceView
@@ -236,8 +243,11 @@ const plateCatalogText = computed(() => {
       v-show="!isHudClean"
       @update:terminator-params="terminatorParams = $event"
     />
+    <Transition name="telemetry">
+      <SaturnDashboard @plot="telemetryPlot = $event" v-if="showTelemetry" class="shell-fg" :inert="isHudClean || isStarMapOpen" v-show="!isHudClean" />
+    </Transition>
     <Transition name="orbit-detail" type="animation" appear>
-      <main v-if="showDetail && !activeLunarSurvey" class="orbit-detail shell-fg" :inert="isHudClean">
+      <main v-if="showDetail && !activeLunarSurvey && !showTelemetry" class="orbit-detail shell-fg" :inert="isHudClean">
         <component :is="activeView" detail :slug="renderedSlug" />
       </main>
     </Transition>
@@ -257,12 +267,17 @@ const plateCatalogText = computed(() => {
       </span>
     </footer>
 
-    <ArrivalBanner v-show="showOrbitUi" class="shell-fg" />
+    <ArrivalBanner v-show="showOrbitUi && !showTelemetry" class="shell-fg" />
     <StarMapDialog />
   </div>
 </template>
 
 <style scoped>
+.telemetry-leave-active { transition: opacity 240ms ease !important; pointer-events: none; }
+.telemetry-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .telemetry-leave-active { transition: none !important; }
+}
 .page-shell {
   position: relative;
   display: flex;
@@ -308,6 +323,10 @@ const plateCatalogText = computed(() => {
   opacity: 0.22;
 }
 
+.page-shell.is-saturn.is-hud-clean:not(.is-map-open) > header.shell-fg:not(:hover):not(:focus-within) {
+  opacity: 0;
+}
+
 .page-shell.is-hud-clean:not(.is-map-open) > header.shell-fg:hover,
 .page-shell.is-hud-clean:not(.is-map-open) > header.shell-fg:focus-within {
   opacity: 1;
@@ -335,6 +354,12 @@ const plateCatalogText = computed(() => {
   padding-bottom: clamp(118px, 15svh, 156px);
   width: min(100%, 460px);
   max-width: 47vw;
+}
+
+@media (min-width: 761px) {
+  .is-saturn .content-slot {
+    padding-top: clamp(55px, 10svh, 120px);
+  }
 }
 
 .identity {
