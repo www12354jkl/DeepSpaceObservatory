@@ -149,3 +149,74 @@ export const iceFragment = /* glsl */ `
     gl_FragColor = vec4(1.,.92,.76,spark*fade);
   }
 `;
+
+export const titanSurface = eclipse + /* glsl */ `
+  uniform vec3 titanPos;
+  uniform float titanHover;
+  varying vec3 p, n, eye;
+  void main() {
+    vec3 normal = normalize(p);
+    float mu = dot(normal, sun);
+    float ecl = sunlight(titanPos);
+    float lat = normal.y;
+    float band = .93 + .06*sin(lat*9. + .7) + .025*sin(lat*21. - .4);
+    vec3 albedo = mix(vec3(.84,.46,.16), vec3(.98,.72,.34), smoothstep(-.36,.58,lat)) * band;
+    albedo *= mix(1., .74, smoothstep(.66,.96,lat));
+    // Thick N2/CH4 atmosphere softens the terminator compared with airless moons.
+    float direct = pow(smoothstep(-.22,.88,mu), 1.24) * ecl;
+    float ndotv = clamp(dot(normalize(n), normalize(eye)), 0., 1.);
+    float limb = pow(1. - ndotv, 2.35);
+    float rimSun = smoothstep(-.38,.54,mu) * ecl;
+    vec3 orangeScatter = vec3(1.12,.58,.18) * limb * (.32 + .78*rimSun);
+    vec3 blueHaze = vec3(.52,.78,1.) * pow(1. - ndotv, 5.2) * (.18 + .54*rimSun);
+    vec3 night = vec3(.028,.021,.028) + vec3(.1,.058,.026) * (1. - ndotv);
+    vec3 c = night + albedo * (.04 + 1.12*direct) + orangeScatter + blueHaze;
+    c *= 1. + .18*titanHover;
+    gl_FragColor = vec4(c, 1.);
+    #include <colorspace_fragment>
+  }
+`;
+
+export const titanHalo = eclipse + /* glsl */ `
+  uniform float dive;
+  uniform vec3 titanPos;
+  uniform float titanHover;
+  varying vec3 p, n, eye;
+  void main() {
+    float edge = clamp(dot(normalize(-n), normalize(eye)), 0., 1.);
+    float glow = pow(edge, 2.8);
+    float sunSide = smoothstep(-.48,.72,dot(normalize(p), sun));
+    float ecl = sunlight(titanPos);
+    float fade = 1. - smoothstep(.0,.35,dive);
+    vec3 c = mix(vec3(.96,.52,.16), vec3(1.,.78,.42), edge) * (.28 + .72*sunSide) * ecl;
+    float alpha = glow * (.58 + .42*titanHover) * fade;
+    gl_FragColor = vec4(c, alpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+export const titanTrailVertex = /* glsl */ `
+  attribute float aArc;
+  varying float vArc;
+  void main() {
+    vArc = aArc;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+  }
+`;
+
+export const titanTrailFragment = /* glsl */ `
+  uniform float dive;
+  uniform float titanHover;
+  varying float vArc;
+  void main() {
+    float gap = smoothstep(.022,.06,abs(vArc));
+    float wake = step(vArc, 0.) * pow(max(0., 1. - abs(vArc)/.62), 1.85);
+    float lead = step(0., vArc) * pow(max(0., 1. - vArc/.26), 1.45)
+      * smoothstep(.22,.66,sin(vArc*185.)) * .58;
+    float fade = 1. - smoothstep(.0,.35,dive);
+    float alpha = (wake + lead) * gap * (.28 + .54*titanHover) * fade;
+    vec3 c = mix(vec3(.96,.72,.38), vec3(1.,.9,.68), titanHover * .65 + wake * .35);
+    gl_FragColor = vec4(c, alpha);
+    #include <colorspace_fragment>
+  }
+`;

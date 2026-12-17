@@ -1152,7 +1152,9 @@ kbd {
   aspect-ratio: 1;
   position: relative;
   display: grid;
-  place-content: center;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
   text-align: center;
 }
 .orbit > small,

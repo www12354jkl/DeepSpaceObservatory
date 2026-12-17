@@ -359,6 +359,7 @@ const plateCatalogText = computed(() => {
 @media (min-width: 761px) {
   .is-saturn .content-slot {
     padding-top: clamp(55px, 10svh, 120px);
+    width: fit-content;
   }
 }
 

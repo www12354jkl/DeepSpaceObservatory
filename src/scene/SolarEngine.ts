@@ -1539,12 +1539,16 @@ export class SolarEngine {
     return true;
   }
 
-  overRing(x: number, y: number) {
+  pickSaturnTarget(x: number, y: number): 'ring' | 'moon' | null {
     if (!this.ready || !this.saturn || this.destination !== 4 || this.routeFrom !== this.routeTo ||
-        this.detailMode || this.dragInteractiveBlocked) return false;
-    this.aimPointer(x,y);
+        this.detailMode || this.dragInteractiveBlocked) return null;
+    this.aimPointer(x, y);
     const hit = this.saturn.pick(this.raycaster, false);
-    return !!hit && hit !== 'globe';
+    return hit && hit !== 'globe' ? hit.kind : null;
+  }
+
+  overRing(x: number, y: number) {
+    return this.pickSaturnTarget(x, y) !== null;
   }
 
   handlePointerMove(clientX: number, clientY: number, isOverUi: boolean, time = performance.now()): void {
@@ -1556,7 +1560,11 @@ export class SolarEngine {
         this.saturn.clearScan();
         this.callbacks.onRingScan?.(null);
       } else {
-        this.callbacks.onRingScan?.({ ...hit, x: clientX, y: clientY });
+        const anchor =
+          hit.kind === 'moon'
+            ? (this.saturn.titanScreenPoint(this.camera, window.innerWidth, window.innerHeight) ?? { x: clientX, y: clientY })
+            : { x: clientX, y: clientY };
+        this.callbacks.onRingScan?.({ ...hit, x: anchor.x, y: anchor.y });
       }
       if (this.motionQuery.matches) this.render(0);
       return;

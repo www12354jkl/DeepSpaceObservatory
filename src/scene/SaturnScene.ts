@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import { SaturnIceField } from './SaturnIceField';
-import { iceVertex, iceFragment, saturnSurface, saturnRings, saturnVertex } from './shaders/saturn';
+import {
+  iceVertex,
+  iceFragment,
+  saturnSurface,
+  saturnRings,
+  saturnVertex,
+  titanHalo,
+  titanSurface,
+  titanTrailFragment,
+  titanTrailVertex,
+} from './shaders/saturn';
 
 export const saturnFov = 9;
 const rad = THREE.MathUtils.degToRad;
@@ -12,7 +22,15 @@ const bands = [
   { name: 'A Ring', inner: 2.03, outer: 2.27, density: .62 },
   { name: 'F Ring', inner: 2.317, outer: 2.323, density: .56 },
 ];
-export interface RingScan { name: string; radius: number; x: number; y: number }
+export interface RingScan {
+  kind: 'ring' | 'moon';
+  name: string;
+  radius: number;
+  subtitle?: string;
+  action?: string;
+  x: number;
+  y: number;
+}
 
 // Store opacity and reflectance in separate channels. A single row of mipmaps
 // filters hundreds of narrow ringlets at oblique angles and during flight.
@@ -53,6 +71,30 @@ function iceGeometry() {
   return geometry;
 }
 
+function titanTrailGeometry(radius: number) {
+  const segments = 96;
+  const start = -0.62;
+  const end = 0.26;
+  const positions = new Float32Array((segments + 1) * 3);
+  const arcs = new Float32Array(segments + 1);
+  for (let i = 0; i <= segments; i++) {
+    const a = start + ((end - start) * i) / segments;
+    positions[i * 3] = Math.cos(a) * radius;
+    positions[i * 3 + 1] = Math.sin(a) * radius;
+    positions[i * 3 + 2] = 0;
+    arcs[i] = a;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('aArc', new THREE.BufferAttribute(arcs, 1));
+  return geometry;
+}
+
+const TITAN_BASE_POS = new THREE.Vector3(-1.34, 0.62, -1.28);
+const TITAN_RADIUS = 0.036;
+const TITAN_ORBIT_RADIUS = TITAN_BASE_POS.length();
+const TITAN_ORBIT_SPEED = 0.0095;
+
 // Everything in this group shares the same equatorial frame (north = +Y).
 export class SaturnScene {
   readonly globe: THREE.Mesh;
@@ -67,12 +109,24 @@ export class SaturnScene {
     compact: { value: false },
     scan: { value: new THREE.Vector4(0,0,0,0) },
     reveal: { value: 0 },
+    titanPos: { value: new THREE.Vector3() },
+    titanHover: { value: 0 },
   };
   private readonly ice = iceGeometry();
   private readonly view = new THREE.Vector3();
   private readonly axis = new THREE.Vector3();
   private readonly inverse = new THREE.Quaternion();
   private readonly moon: THREE.Mesh;
+  private readonly titanHit: THREE.Mesh;
+  private readonly titanOrbitPlane = new THREE.Group();
+  private readonly titanTrail: THREE.Line;
+  private readonly titanU = new THREE.Vector3(1, 0, 0);
+  private readonly titanV = new THREE.Vector3(0, 1, 0);
+  private readonly titanN = new THREE.Vector3(0, 0, 1);
+  private readonly titanBasis = new THREE.Matrix4();
+  private readonly titanWorld = new THREE.Vector3();
+  private titanAngle = 0;
+  private titanHovered = false;
   private readonly rings: THREE.Mesh;
   private selected?: typeof bands[number];
   private readonly radial = new THREE.Vector3();
@@ -98,20 +152,70 @@ export class SaturnScene {
     rings.rotation.x = -Math.PI / 2;
     this.rings = rings;
     rings.renderOrder = 2;
-    this.moon = new THREE.Mesh(new THREE.SphereGeometry(.026, 32, 24), new THREE.ShaderMaterial({
-      vertexShader: saturnVertex, fragmentShader: `
-        varying vec3 n;
-        void main(){
-          float d = max(0., dot(normalize(n),normalize(vec3(-.85,.42,-.62))));
-          gl_FragColor = vec4(vec3(.022,.024,.033)+vec3(1.,.86,.66)*sqrt(d),1.);
-        }`,
-    }));
+    this.moon = new THREE.Mesh(
+      new THREE.SphereGeometry(TITAN_RADIUS, 48, 36),
+      new THREE.ShaderMaterial({
+        uniforms: this.uniforms,
+        vertexShader: saturnVertex,
+        fragmentShader: titanSurface,
+      }),
+    );
+    const halo = new THREE.Mesh(
+      new THREE.SphereGeometry(TITAN_RADIUS * 1.68, 32, 24),
+      new THREE.ShaderMaterial({
+        uniforms: this.uniforms,
+        vertexShader: saturnVertex,
+        fragmentShader: titanHalo,
+        side: THREE.BackSide,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    halo.renderOrder = 3;
+    this.titanHit = new THREE.Mesh(
+      new THREE.SphereGeometry(0.105, 12, 10),
+      new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        colorWrite: false,
+      }),
+    );
+    this.moon.add(halo, this.titanHit);
+
+    this.titanTrail = new THREE.Line(
+      titanTrailGeometry(TITAN_ORBIT_RADIUS),
+      new THREE.ShaderMaterial({
+        uniforms: this.uniforms,
+        vertexShader: titanTrailVertex,
+        fragmentShader: titanTrailFragment,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.titanTrail.renderOrder = 1;
+    this.titanOrbitPlane.add(this.titanTrail);
+
     const dust = new THREE.Points(this.ice, new THREE.ShaderMaterial({
       uniforms: this.uniforms, vertexShader: iceVertex, fragmentShader: iceFragment,
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     }));
     dust.renderOrder = 3;
-    group.add(this.globe, rings, this.moon, dust);
+    group.add(this.globe, rings, this.moon, this.titanOrbitPlane, dust);
+  }
+
+  private syncTitanTransform() {
+    const c = Math.cos(this.titanAngle) * TITAN_ORBIT_RADIUS;
+    const s = Math.sin(this.titanAngle) * TITAN_ORBIT_RADIUS;
+    this.moon.position.set(
+      this.titanU.x * c + this.titanV.x * s,
+      this.titanU.y * c + this.titanV.y * s,
+      this.titanU.z * c + this.titanV.z * s,
+    );
+    this.uniforms.titanPos.value.copy(this.moon.position);
+    this.titanTrail.rotation.z = this.titanAngle;
   }
 
   // Derive a fixed inclination for each viewport from the final dock, not the
@@ -125,8 +229,14 @@ export class SaturnScene {
     this.side.crossVectors(axis, this.radial);
     this.group.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, axis);
     this.inverse.copy(this.group.quaternion).invert();
-    this.moon.position.set(-1.42, .64, -1.25).applyQuaternion(this.inverse);
+    this.titanU.copy(TITAN_BASE_POS).applyQuaternion(this.inverse).normalize();
+    this.titanV.copy(this.titanU).cross(THREE.Object3D.DEFAULT_UP).normalize();
+    this.titanN.crossVectors(this.titanU, this.titanV).normalize();
+    this.titanBasis.makeBasis(this.titanU, this.titanV, this.titanN);
+    this.titanOrbitPlane.quaternion.setFromRotationMatrix(this.titanBasis);
+    this.syncTitanTransform();
     this.moon.visible = !compact;
+    this.titanOrbitPlane.visible = !compact;
     this.uniforms.compact.value = compact;
     this.ice.setDrawRange(0, compact ? 600 : 2000);
     this.iceField?.reframe(this.radial, this.inverse);
@@ -188,27 +298,59 @@ export class SaturnScene {
     }
   }
 
-  pick(ray: THREE.Raycaster, scan = true): 'globe' | Omit<RingScan,'x'|'y'> | null {
-    // Respect the depth buffer, including the part of the near ring over the disc.
+  titanScreenPoint(camera: THREE.Camera, width: number, height: number): { x: number; y: number } | null {
+    if (!this.moon.visible) return null;
+    this.moon.getWorldPosition(this.titanWorld);
+    this.titanWorld.project(camera);
+    if (this.titanWorld.z > 1) return null;
+    return {
+      x: (this.titanWorld.x * 0.5 + 0.5) * width,
+      y: (-this.titanWorld.y * 0.5 + 0.5) * height,
+    };
+  }
+
+  pick(ray: THREE.Raycaster, scan = true): 'globe' | Omit<RingScan, 'x' | 'y'> | null {
+    // Respect the depth buffer, including Titan and the near ring over the disc.
     const globe = ray.intersectObject(this.globe, false)[0];
+    if (this.moon.visible && this.uniforms.dive.value < 0.05) {
+      const titan = ray.intersectObject(this.titanHit, false)[0];
+      if (titan && (!globe || titan.distance < globe.distance)) {
+        if (scan) {
+          this.titanHovered = true;
+          this.selected = undefined;
+        }
+        return {
+          kind: 'moon',
+          name: 'Titan',
+          radius: 20.27,
+          subtitle: '1.22M KM · N₂ / CH₄',
+          action: 'CLICK → MODELS ↗',
+        };
+      }
+    }
+    if (scan) this.titanHovered = false;
     const ring = ray.intersectObject(this.rings, false)[0];
     if (!ring || (globe && globe.distance < ring.distance)) return globe ? 'globe' : null;
     const local = this.rings.worldToLocal(ring.point);
     const radius = Math.hypot(local.x, local.y);
     const band = bands.find(b => radius >= b.inner && radius < b.outer);
     if (!band) return globe ? 'globe' : null;
-    if (!scan) return { name: band.name, radius };
+    if (!scan) return { kind: 'ring', name: band.name, radius };
     if (band !== this.selected) {
       this.selected = band;
       this.uniforms.reveal.value = 0;
     }
     this.uniforms.scan.value.set(band.inner, band.outer, Math.atan2(local.y,local.x), radius);
-    return { name: band.name, radius };
+    return { kind: 'ring', name: band.name, radius };
   }
 
   clearScan(immediate = false) {
     this.selected = undefined;
-    if (immediate) this.uniforms.reveal.value = 0;
+    this.titanHovered = false;
+    if (immediate) {
+      this.uniforms.reveal.value = 0;
+      this.uniforms.titanHover.value = 0;
+    }
   }
 
   update(camera: THREE.Camera, light: THREE.Vector3, dt: number, reduced: boolean, progress: number) {
@@ -218,7 +360,22 @@ export class SaturnScene {
     this.view.subVectors(camera.position, this.group.position).normalize();
     this.elevation = THREE.MathUtils.radToDeg(Math.asin(Math.abs(this.view.dot(this.axis))));
     this.uniforms.sun.value.copy(light).applyQuaternion(this.inverse);
-    if (!reduced) this.uniforms.clock.value += dt*(1-.7*progress);
+    if (!reduced) {
+      this.uniforms.clock.value += dt*(1-.7*progress);
+      if (progress < 0.05) {
+        const hoverBrake = 1 - this.uniforms.titanHover.value;
+        this.titanAngle = (this.titanAngle + dt * TITAN_ORBIT_SPEED * hoverBrake) % (Math.PI * 2);
+        this.syncTitanTransform();
+      }
+    }
+    const hoverTarget = this.titanHovered && progress < 0.05 ? 1 : 0;
+    this.uniforms.titanHover.value = reduced
+      ? hoverTarget
+      : THREE.MathUtils.clamp(
+          this.uniforms.titanHover.value + dt * (hoverTarget ? 5.2 : -4.2),
+          0,
+          1,
+        );
     const reveal = this.uniforms.reveal;
     reveal.value = reduced ? Number(!!this.selected)
       : THREE.MathUtils.clamp(reveal.value + dt * (this.selected ? 1.6 : -4.5), 0, 1);
@@ -230,9 +387,9 @@ export class SaturnScene {
     this.uniforms.profile.value.dispose();
     this.uniforms.albedo.value?.dispose();
     this.group.traverse(object => {
-      if (object instanceof THREE.Mesh || object instanceof THREE.Points) {
+      if (object instanceof THREE.Mesh || object instanceof THREE.Points || object instanceof THREE.Line) {
         object.geometry.dispose();
-        object.material.dispose();
+        (object.material as THREE.Material).dispose();
       }
     });
   }

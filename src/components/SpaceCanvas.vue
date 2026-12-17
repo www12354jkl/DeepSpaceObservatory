@@ -48,7 +48,7 @@ const planetCanvasRef = ref<HTMLCanvasElement | null>(null);
 const marsDustRef = ref<HTMLDivElement | null>(null);
 const marsPhase = ref<MarsSurfacePhase>('orbit');
 const marsSkyVisible = ref(false);
-let ringTap: { id: number; x: number; y: number } | null = null;
+let ringTap: { id: number; x: number; y: number; kind: 'ring' | 'moon' } | null = null;
 let marsTap: { id: number; x: number; y: number } | null = null;
 let earthriseTap: { id: number; x: number; y: number } | null = null;
 let departureAfterAscent: WorldKey | null = null;
@@ -383,10 +383,12 @@ function handlePointerDown(event: PointerEvent) {
   const target = event.target as HTMLElement | null;
   if (target?.closest(UI_SELECTOR)) return;
   if (uranusPointerId !== null || moonPointerId !== null) return;
-  if (currentWorld.value === 'saturn' && !isHudClean.value && !isDetailView.value && !isStarMapOpen.value &&
-      engine.overRing(event.clientX, event.clientY)) {
-    ringTap = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    return;
+  if (currentWorld.value === 'saturn' && !isHudClean.value && !isDetailView.value && !isStarMapOpen.value) {
+    const saturnTarget = engine.pickSaturnTarget(event.clientX, event.clientY);
+    if (saturnTarget) {
+      ringTap = { id: event.pointerId, x: event.clientX, y: event.clientY, kind: saturnTarget };
+      return;
+    }
   }
   if (engine.isPointerOverMars(event.clientX, event.clientY)) {
     marsTap = { id: event.pointerId, x: event.clientX, y: event.clientY };
@@ -518,8 +520,14 @@ function handlePointerUp(event: PointerEvent) {
     const tap = ringTap;
     ringTap = null;
     if (!(event.target as HTMLElement)?.closest(UI_SELECTOR) && !isHudClean.value && !isDetailView.value &&
-        !isStarMapOpen.value && Math.hypot(event.clientX-tap.x, event.clientY-tap.y)<5 &&
-        engine?.overRing(event.clientX,event.clientY)) toggleDetail();
+        !isStarMapOpen.value && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) < 5 &&
+        engine?.pickSaturnTarget(event.clientX, event.clientY) === tap.kind) {
+      if (tap.kind === 'moon') {
+        void router.push({ path: '/saturn/telemetry', query: { view: 'models' } });
+      } else {
+        toggleDetail();
+      }
+    }
     return;
   }
   if (marsTap?.id === event.pointerId) {
@@ -920,15 +928,19 @@ onBeforeUnmount(() => {
   <div v-if="currentWorld === 'saturn' && !isDetailView && !isFlying && !isStarMapOpen && !isHudClean && sceneReady"
     class="saturn-observation">
     <Transition name="scan">
-      <div v-if="ringScan" class="ring-scan" :style="scanPosition">
+      <div v-if="ringScan" class="ring-scan" :class="{ 'is-moon': ringScan.kind === 'moon' }" :style="scanPosition">
         <svg width="72" height="56" fill="none" stroke="currentColor" aria-hidden="true">
-          <circle r="6" fill="#121014a6" /><circle r="1.6" fill="currentColor" />
-          <path d="M5 5 L56 56 H72" pathLength="1" />
+          <circle :r="ringScan.kind === 'moon' ? 14 : 6" :fill="ringScan.kind === 'moon' ? 'none' : '#121014a6'" />
+          <circle v-if="ringScan.kind !== 'moon'" r="1.6" fill="currentColor" />
+          <circle v-else r="18" stroke-dasharray="1.5 3.5" opacity=".7" />
+          <path :d="ringScan.kind === 'moon' ? 'M11 11 L56 56 H72' : 'M5 5 L56 56 H72'" pathLength="1" />
         </svg>
         <div class="scan-label">
-          <small>♄　RING SCAN</small>
+          <small>{{ ringScan.kind === 'moon' ? '♄　MOON SCAN · VI' : '♄　RING SCAN' }}</small>
           <strong>{{ ringScan.name }}</strong>
-          <span>RADIUS　{{ ringScan.radius.toFixed(3) }} Rₛ</span>
+          <span v-if="ringScan.subtitle">{{ ringScan.subtitle }}</span>
+          <span v-else>RADIUS　{{ ringScan.radius.toFixed(3) }} Rₛ</span>
+          <em v-if="ringScan.action" class="scan-action">{{ ringScan.action }}</em>
         </div>
       </div>
     </Transition>
@@ -1524,6 +1536,21 @@ onBeforeUnmount(() => {
 }
 .scan-label strong { color: #fff8ed; font: 21px/1.1 var(--font-display); letter-spacing: 0; }
 .scan-label span { color: #d7d3ca; font-variant-numeric: tabular-nums; }
+.ring-scan.is-moon .scan-label {
+  width: 176px;
+  left: calc(160px * var(--dx));
+  margin: -48px 0 0 -88px;
+  border-block-color: #f8be72a6;
+}
+.scan-action {
+  font-style: normal;
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: #f8d394;
+  padding-top: 4px;
+  margin-top: 1px;
+  border-top: 1px solid rgba(248, 211, 148, 0.2);
+}
 .scan-enter-from path, .scan-leave-to path { stroke-dashoffset: 1; }
 .scan-enter-from .scan-label, .scan-leave-to .scan-label {
   opacity: 0;
