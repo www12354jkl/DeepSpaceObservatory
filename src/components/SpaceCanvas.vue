@@ -83,7 +83,12 @@ const scanPosition = computed(() => {
   if (!hit) return;
   const dx = hit.x > window.innerWidth - 255 ? -1 : 1;
   const dy = hit.y < 195 ? 1 : -1;
-  return { left: hit.x + 'px', top: hit.y + 'px', '--dx': dx, '--dy': dy };
+  return {
+    '--rx': `${hit.x.toFixed(1)}px`,
+    '--ry': `${hit.y.toFixed(1)}px`,
+    '--dx': dx,
+    '--dy': dy,
+  };
 });
 const uranusHovered = ref(false);
 const moonHovered = ref(false);
@@ -1484,8 +1489,13 @@ onBeforeUnmount(() => {
 }
 .ring-scan {
   position: absolute;
+  left: 0;
+  top: 0;
   color: #ffe0a4;
   filter: drop-shadow(0 1px 4px #050506ae);
+  transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0);
+  transition: transform 80ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 .ring-scan svg {
   position: absolute;
@@ -1521,7 +1531,9 @@ onBeforeUnmount(() => {
 }
 .scan-leave-active .scan-label { transition-delay: 0ms; }
 .scan-leave-active path { transition-delay: 85ms; }
-.scan-enter-active, .scan-leave-active { transition: opacity 290ms; }
+.scan-enter-active, .scan-leave-active {
+  transition: opacity 290ms, transform 80ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 .scan-enter-from, .scan-leave-to { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   .ring-scan, .ring-scan path, .ring-scan .scan-label { transition: none; }

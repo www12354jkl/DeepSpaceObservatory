@@ -191,14 +191,23 @@ const hudAriaLabel = computed(() => {
   white-space: nowrap;
   min-height: 36px;
   padding: 6px 13px;
-  border: 1px solid #758aa44d;
+  border: 1px solid #758aa454;
   border-radius: 999px;
-  background: #080e1999;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.065), transparent 55%),
+    #080e19a8;
   color: #d6e2f0;
   font: 400 13.5px/1.2 var(--font-ui);
   letter-spacing: 0.03em;
-  backdrop-filter: blur(6px);
-  transition: border-color 180ms ease, color 180ms ease, box-shadow 200ms ease, background-color 200ms ease;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition:
+    border-color 200ms ease,
+    color 200ms ease,
+    box-shadow 220ms ease,
+    background-color 200ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .hud-trigger {
@@ -211,9 +220,19 @@ const hudAriaLabel = computed(() => {
 }
 
 .hud-trigger:hover,
-.map-trigger:hover {
-  border-color: var(--accent);
+.map-trigger:hover,
+.hud-trigger:focus-visible,
+.map-trigger:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 82%, white 18%);
   color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 0 20px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.hud-trigger:active,
+.map-trigger:active {
+  transform: scale(0.97);
 }
 
 .hud-trigger.is-tactical {
@@ -361,6 +380,10 @@ kbd {
   .map-trigger,
   .hud-dot {
     transition: none;
+  }
+  .hud-trigger:active,
+  .map-trigger:active {
+    transform: none;
   }
 }
 </style>
