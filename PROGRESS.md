@@ -1,6 +1,6 @@
 # PROGRESS · 执行进度记录
 
-最后更新：`2026-12-16` | 当前本地基线：`main` @ `0c3b90b`
+最后更新：`2026-12-22` | 当前本地基线：`main` @ `2f1e079`（待提交纯代码星云与纯代码土星）
 
 ## 已完成里程碑
 
@@ -118,3 +118,16 @@
 - **数据曲线光学棱晶同步提质（`src/scene/SaturnTelemetryScene.ts`）**：
   - 主序列升级为细长双锥六方琢面光学棱晶（配 45° 四角星芒衍射），对比次序列升级为切角八方冰晶薄片（配 0° 十字星芒）；垂线改为 4 段顶点色向下渐隐光幕，星尘升级为自然漂浮微光散景。
 - **验收**：经 `ice-qa` 两轮实机截图验收（`1280×800` 纯净模式两帧单向漂移、Overview 30D、Models、双模型对比、3× 进出生命周期、18° 轨道零回归、`390×844` 移动端与 `prefers-reduced-motion: reduce`）全部通过，0 控制台/WebGL 报错；`pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.37 s）与 `git diff --check` 全绿。
+
+## 2026-12-17 · Antigravity（Swarm）· 土星遥测精密交互、黑曜金按钮重设计与 Titan 升级
+- **土星 Token Telemetry 精密交互与黑曜香槟金按钮体系（提交 `17e4fad`，已推送）**：新增 `useAnimatedNumber.ts`、`useOpticalSheen.ts`；升级 `TokenCurve.vue` 自停止磁吸阻尼游标、动态连线、碰撞刻度自动淡出与无缝改钉；实现 `SaturnDashboard.vue` SVG 环图列表双向耦合、滚动计数与 `1/2/3` 时间窗快捷键；重构 45° 斜切黑曜香槟金按钮、精密开关槽与微玻璃对比芯片；`SpaceCanvas.vue` 环带扫描改为合成层 `translate3d` 定位。`pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.26 s）及 EgoLite 桌面/移动端双轮实机验收通过。
+- **土卫六 Titan 视觉与交互升级（提交 `2f1e079`）**：新增 `titanSurface` / `titanHalo` / `titanTrail` 着色器实现卡西尼橙琥珀大气、土星本影与微倾 3D 公转星历尾迹；悬停 `MOON SCAN · VI` 透明准星锁球心，点击直达 `/saturn/telemetry?view=models`。`pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.21 s）及 EgoLite 实机多帧验收通过。
+
+## 2026-12-22 · Antigravity（Swarm）· 纯代码 GLSL 3D 体积星云、纯代码土星本体与双分屏实验室
+- **纯代码 3D 体积宇宙星云默认上线（`src/scene/shaders/proceduralNebula.ts`、`src/scene/ProceduralNebula.ts`、`src/scene/SolarEngine.ts`、`nebula-lab.html`）**：
+  - 0 KB 贴图实时 GLSL 体积云：8 层旋转 fBM + 脊状尘埃暗柱 + Beer-Lambert 吸收 + 背光电离边光 + ACES 色调映射 + 五星体色板自适应 + 地球日出眩光与旋涡星系；经 v1 → v2 → v2.1 两轮实机视觉精修后设为全站默认（保留 `?nebula=texture` 旧贴图回退），移动端自动降载 `uDetail = 0.65`。
+  - 配套独立分屏对比实验室 `nebula-lab.html`（开发态专用，不污染 `dist/`）；实机多路由验收确认 `nebula*.webp` 零加载、0 报错、桌面 **159 FPS / 6.3 ms**、移动 **115–180 FPS**。
+- **纯代码 3D 球面 GLSL 土星本体默认上线（`src/scene/shaders/proceduralSaturn.ts`、`src/scene/SaturnScene.ts`、`src/App.vue`、`saturn-lab.html`）**：
+  - 0 KB 行星贴图真 3D 球面采样（Dave Hoskins `hash31` + 五次平滑 `vnoise3` + 56s 双相位无缝差动纬向风切变 + 约 14 条卡西尼云带与高频 `fwidth` 抗闪烁微丝 + 3 个反气旋椭圆风暴 + $C^\infty$ 有机北极六边形与“卡西尼玫瑰”极涡眼 + 精确环影与 `dive` 黄金边缘光剪影）；经 v1 → v2 视觉精修彻底消除晨昏线锯齿并校准 4K 奶油桃金色温，设为全站默认（保留 `?saturn=texture` 回退并同步 `App.vue` 土星左下角署名）。
+  - 配套独立单画布 4K 剪裁分屏实验室 `saturn-lab.html`（三卡西尼机位、`8%–92%` 拖拽/键盘分屏线、实时 5 项着色器参数抽屉）；实机验收确认默认 `/saturn` 与 `/saturn/telemetry` 零加载 `saturn-2k/4k.webp` 与 `nebula*.webp`，桌面 **174–182 FPS（5.55 ms）**、移动端 360/390px **141 FPS** 零溢出。
+- **构建与验证**：`pnpm test:telemetry`（5/5）、`pnpm typecheck`（0 错）、`pnpm build`（1.33 s，仅输出 `dist/index.html`，`dist/assets/*` 零隐私与实验页泄漏）、`git diff --check` 全部通过。

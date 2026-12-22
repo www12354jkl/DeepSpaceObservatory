@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { LunarSurveyScene } from './LunarSurveyScene';
 import { LunarSurvey } from './LunarSurvey';
 import { createNebulaSky, createOrbiter } from './NebulaSky';
+import { createProceduralNebulaSky } from './ProceduralNebula';
 import { WORLDS, type WorldKey } from '@/config/worlds';
 import type { MarsTargetId } from '@/data/marsProjects';
 import { LUNAR_LABS, type LunarLabId } from '@/data/lunarLabs';
@@ -319,7 +320,7 @@ export class SolarEngine {
   private readonly marsApproachPosition = new THREE.Vector3();
   private readonly marsApproachTarget = new THREE.Vector3();
   private scene = new THREE.Scene();
-  private sky?: ReturnType<typeof createNebulaSky>;
+  private sky?: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   private orbiter?: THREE.Group;
   private orbiterSunLight?: THREE.DirectionalLight;
   readonly skyCursor = new THREE.Vector2();
@@ -905,12 +906,19 @@ export class SolarEngine {
       }
 
       const earthDay = earthBundle?.day ?? earthPlaceholderDay;
-      const gas = this.trackTexture(this.textureLoader.load('/textures/nebula.webp', () => {
-        if (!this.disposed && this.ready && this.motionQuery.matches) this.render(0);
-      }));
-      gas.wrapS = THREE.MirroredRepeatWrapping;
-      gas.wrapT = THREE.MirroredRepeatWrapping;
-      this.sky = createNebulaSky(gas, this.worldPosition(this.worlds[0]));
+      const useTextureNebula =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('nebula') === 'texture';
+      if (useTextureNebula) {
+        const gas = this.trackTexture(this.textureLoader.load('/textures/nebula.webp', () => {
+          if (!this.disposed && this.ready && this.motionQuery.matches) this.render(0);
+        }));
+        gas.wrapS = THREE.MirroredRepeatWrapping;
+        gas.wrapT = THREE.MirroredRepeatWrapping;
+        this.sky = createNebulaSky(gas, this.worldPosition(this.worlds[0]));
+      } else {
+        this.sky = createProceduralNebulaSky(this.worldPosition(this.worlds[0]));
+      }
       this.orbiter = createOrbiter();
       this.survey = new LunarSurvey();
       const lunarWorld = this.worlds[3];
@@ -2708,6 +2716,7 @@ export class SolarEngine {
       sky.pan.value = spacePan;
       sky.surge.value = warpFactor;
       sky.tint.value.set(marsBlend, uranusBlend, moonBlend, saturnBlend);
+      if (sky.uDetail) sky.uDetail.value = compact ? 0.65 : 1.0;
       if (this.orbiterSunLight) {
         this.orbiterSunLight.position.copy(this.ringSunDirection).multiplyScalar(6);
       }

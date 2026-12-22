@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Procedural Saturn Lab · Deep Space Observatory</title>
+  </head>
+  <body data-mode="pure" data-ui="visible" data-rings="on">
+    <div class="lab-stage" aria-hidden="true">
+      <canvas id="saturn-canvas"></canvas>
+      <div class="stage-vignette"></div>
+    </div>
+
+    <div id="split-layer" class="split-layer" hidden>
+      <div class="split-tag split-tag--left">
+        <span class="split-dot split-dot--glsl" aria-hidden="true"></span>
+        <span>PURE GLSL · 0 KB TEXTURE</span>
+      </div>
+      <div class="split-tag split-tag--right">
+        <span class="split-dot split-dot--tex" aria-hidden="true"></span>
+        <span id="split-right-label">4K TEXTURE · saturn-4k.webp</span>
+      </div>
+      <div
+        id="split-divider"
+        class="split-divider"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Drag to compare pure GLSL Saturn and 4K texture Saturn"
+        aria-valuemin="8"
+        aria-valuemax="92"
+        aria-valuenow="50"
+        tabindex="0"
+      >
+        <div class="split-line"></div>
+        <div class="split-handle">
+          <span aria-hidden="true">◂</span>
+          <span class="split-grip-diamond" aria-hidden="true"></span>
+          <span aria-hidden="true">▸</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="ui-chrome" class="ui-chrome">
+      <header class="lab-header">
+        <div class="brand">
+          <p class="eyebrow">
+            <a href="/" class="eyebrow-link">Deep Space Observatory</a>
+            <span class="eyebrow-suffix"><span aria-hidden="true"> · </span><span>Shader Lab</span></span>
+          </p>
+          <h1 class="title">Procedural Saturn</h1>
+        </div>
+
+        <div class="mode-switch" role="group" aria-label="Render comparison mode">
+          <span id="mode-indicator" class="mode-indicator" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="mode-btn is-active"
+            data-mode="pure"
+            aria-pressed="true"
+            title="Pure GLSL procedural Saturn (S)"
+          >
+            <span>Pure GLSL</span>
+            <small>纯代码</small>
+          </button>
+          <button
+            type="button"
+            class="mode-btn"
+            data-mode="split"
+            aria-pressed="false"
+            title="Side-by-side scissor comparison (S)"
+          >
+            <span>Split Compare</span>
+            <small>分屏对比</small>
+          </button>
+        </div>
+      </header>
+
+      <aside class="telemetry-bar" aria-label="Live render telemetry">
+        <div class="tele-metrics">
+          <div class="tele-cell">
+            <span class="tele-label">FPS</span>
+            <strong id="fps-value" class="tele-value">--</strong>
+          </div>
+          <div class="tele-sep" aria-hidden="true"></div>
+          <div class="tele-cell">
+            <span class="tele-label">FRAME</span>
+            <strong id="ms-value" class="tele-value">-- ms</strong>
+          </div>
+        </div>
+
+        <div class="res-group" role="group" aria-label="Resolution scale">
+          <span class="tele-label res-label">RES</span>
+          <button type="button" class="res-btn" data-scale="0.5" aria-pressed="false">0.5×</button>
+          <button type="button" class="res-btn" data-scale="0.75" aria-pressed="false">0.75×</button>
+          <button type="button" class="res-btn is-active" data-scale="1" aria-pressed="true">1.0×</button>
+        </div>
+
+        <button
+          id="hide-ui-btn"
+          type="button"
+          class="hud-action"
+          title="Hide interface (H)"
+          aria-label="Hide interface"
+        >
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+            <path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8s-2.4 4.2-6.5 4.2S1.5 8 1.5 8Z" />
+            <circle cx="8" cy="8" r="2.1" />
+          </svg>
+          <span>Hide UI</span>
+          <kbd>H</kbd>
+        </button>
+      </aside>
+
+      <section class="preset-dock" aria-label="Cassini camera presets">
+        <p id="preset-subtitle" class="preset-subtitle"></p>
+        <div id="preset-rail" class="preset-rail" role="group" aria-label="Choose camera vantage"></div>
+      </section>
+
+      <section class="controls-dock" aria-label="Procedural shader controls">
+        <div id="controls-panel" class="controls-panel" hidden>
+          <div class="panel-header">
+            <span class="panel-title">Shader Parameters</span>
+            <button id="reset-btn" type="button" class="panel-reset" title="Reset shader parameters to defaults">
+              Reset
+            </button>
+          </div>
+
+          <div class="slider-list" id="slider-list"></div>
+
+          <div class="panel-toggles">
+            <button id="play-toggle-panel" type="button" class="toggle-chip is-on" aria-pressed="false">
+              <span class="chip-dot" aria-hidden="true"></span>
+              <span id="play-label-panel">Pause Flow</span>
+              <kbd>Space</kbd>
+            </button>
+            <button id="rings-toggle" type="button" class="toggle-chip is-on" aria-pressed="true">
+              <span class="chip-dot" aria-hidden="true"></span>
+              <span>Rings</span>
+            </button>
+          </div>
+
+          <div class="panel-links">
+            <p class="links-title">Open in 3D Observatory</p>
+            <nav class="obs-links" aria-label="Open Saturn in Observatory">
+              <a href="/saturn">Saturn Orbit</a>
+              <a href="/saturn/telemetry">Token Telemetry</a>
+            </nav>
+          </div>
+        </div>
+
+        <div class="controls-bar">
+          <button
+            id="play-toggle-bar"
+            type="button"
+            class="icon-btn"
+            aria-label="Pause flow animation"
+            aria-pressed="false"
+            title="Pause / Play flow (Space)"
+          >
+            <svg id="play-icon-pause" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+              <rect x="4" y="3" width="2.6" height="10" rx="0.6" />
+              <rect x="9.4" y="3" width="2.6" height="10" rx="0.6" />
+            </svg>
+            <svg id="play-icon-play" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" hidden aria-hidden="true">
+              <path d="M4.5 3.1 12.6 8l-8.1 4.9V3.1Z" />
+            </svg>
+          </button>
+
+          <button
+            id="controls-toggle"
+            type="button"
+            class="drawer-toggle"
+            aria-expanded="false"
+            aria-controls="controls-panel"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+              <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke-linecap="round" />
+              <circle cx="5.5" cy="4.5" r="1.4" fill="#090c12" />
+              <circle cx="10.5" cy="8" r="1.4" fill="#090c12" />
+              <circle cx="7" cy="11.5" r="1.4" fill="#090c12" />
+            </svg>
+            <span>Controls</span>
+            <span class="chevron" aria-hidden="true">▴</span>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <button
+      id="show-ui-btn"
+      type="button"
+      class="show-ui-pill"
+      hidden
+      aria-label="Show interface"
+      title="Show interface (H)"
+    >
+      <span>Show UI</span>
+      <kbd>H</kbd>
+    </button>
+
+    <div id="webgl-error" class="webgl-error" hidden role="alert">
+      <h2>WebGL Unavailable</h2>
+      <p id="webgl-error-text">Unable to initialize the procedural Saturn shader on this device.</p>
+    </div>
+
+    <script type="module" src="/src/saturnLab.ts"></script>
+  </body>
+</html>

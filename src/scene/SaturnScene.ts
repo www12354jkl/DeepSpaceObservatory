@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SaturnIceField } from './SaturnIceField';
+import { PROCEDURAL_SATURN_FRAGMENT } from './shaders/proceduralSaturn';
 import {
   iceVertex,
   iceFragment,
@@ -34,7 +35,7 @@ export interface RingScan {
 
 // Store opacity and reflectance in separate channels. A single row of mipmaps
 // filters hundreds of narrow ringlets at oblique angles and during flight.
-function ringProfile() {
+export function createRingProfile(): THREE.DataTexture {
   const count = 4096;
   const bytes = new Uint8Array(count * 4);
   for (let i = 0; i < count; i++) {
@@ -101,7 +102,7 @@ export class SaturnScene {
   private readonly uniforms = {
     dive: { value: 0 },
     screenHeight: { value: 1 },
-    profile: { value: ringProfile() },
+    profile: { value: createRingProfile() },
     sun: { value: new THREE.Vector3() },
     clock: { value: 0 },
     albedo: { value: null as THREE.Texture | null },
@@ -111,6 +112,11 @@ export class SaturnScene {
     reveal: { value: 0 },
     titanPos: { value: new THREE.Vector3() },
     titanHover: { value: 0 },
+    uBandContrast: { value: 1.0 },
+    uTurbulence: { value: 1.0 },
+    uWindSpeed: { value: 1.0 },
+    uHexagon: { value: 1.0 },
+    uRingShadow: { value: 1.0 },
   };
   private readonly ice = iceGeometry();
   private readonly view = new THREE.Vector3();
@@ -133,6 +139,7 @@ export class SaturnScene {
   private readonly side = new THREE.Vector3();
   private readonly heading = new THREE.Vector3();
   private readonly endpoint = new THREE.Vector3();
+  private readonly procedural: boolean;
   private iceField?: SaturnIceField;
   private started = false;
   private disposed = false;
@@ -140,8 +147,14 @@ export class SaturnScene {
 
   constructor(private group: THREE.Group, private refresh: () => void) {
     group.visible = false;
+    const useTextureSaturn =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('saturn') === 'texture';
+    this.procedural = !useTextureSaturn;
     const surface = new THREE.ShaderMaterial({
-      uniforms: this.uniforms, vertexShader: saturnVertex, fragmentShader: saturnSurface,
+      uniforms: this.uniforms,
+      vertexShader: saturnVertex,
+      fragmentShader: this.procedural ? PROCEDURAL_SATURN_FRAGMENT : saturnSurface,
     });
     this.globe = new THREE.Mesh(new THREE.SphereGeometry(1, 144, 96), surface);
     this.globe.scale.y = .9;
@@ -278,6 +291,7 @@ export class SaturnScene {
     if (this.started) return;
     this.started = true;
     void renderer.compileAsync(this.group, camera).catch(() => { /* compiled on first draw */ });
+    if (this.procedural) return;
     const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     const allow4k = !conn?.saveData && renderer.capabilities.maxTextureSize >= 4096;
     void this.loadMaps(allow4k);

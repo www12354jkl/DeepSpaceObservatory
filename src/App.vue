@@ -44,6 +44,11 @@ const {
   setWorld,
 } = useFlight();
 
+const useTextureSaturn =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('saturn') === 'texture';
+const isProceduralSaturn = computed(() => renderedWorld.value === 'saturn' && !useTextureSaturn);
+
 const VIEW_MAP: Record<WorldKey, Component> = {
   earth: EarthHomeView,
   moon: MoonLabView,
@@ -256,7 +261,8 @@ const plateCatalogText = computed(() => {
     <LunarPhaseControl :show-orbit-ui="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || surveyZoom > 0 || isHudClean" />
 
     <footer v-show="showOrbitUi" class="site-footer shell-fg detail-hide" :inert="showDetail || surveyZoom > 0 || isHudClean">
-      <span>
+      <span v-if="isProceduralSaturn">Procedural GLSL atmosphere · 0 KB surface textures</span>
+      <span v-else>
         <template v-if="renderedWorld === 'moon'">
           <a href="https://svs.gsfc.nasa.gov/4720/" target="_blank" rel="noreferrer">Lunar maps · NASA SVS</a> ·
         </template>
