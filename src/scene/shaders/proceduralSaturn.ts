@@ -244,7 +244,8 @@ export const PROCEDURAL_SATURN_FRAGMENT = /* glsl */ `
     // Seamless two-phase crossfaded differential wind shear (zero wrap pop, zero spiral collapse).
     float rate = jetSpeed(lat);
     float tMod = mod(timeScaled, WIND_CYCLE);
-    float blend = 0.5 - 0.5 * cos(TAU * tMod / WIND_CYCLE);
+    // Weight of adv2: hide adv1 at the cycle boundary and adv2 at mid-cycle.
+    float blend = 0.5 + 0.5 * cos(TAU * tMod / WIND_CYCLE);
     float adv1 = rate * (tMod - WIND_CYCLE * 0.5);
     float adv2 = rate * (mod(timeScaled + WIND_CYCLE * 0.5, WIND_CYCLE) - WIND_CYCLE * 0.5);
 

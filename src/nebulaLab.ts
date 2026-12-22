@@ -9,6 +9,7 @@ import './nebulaLab.css';
 
 import * as THREE from 'three';
 import {
+  advanceNebula,
   createProceduralNebulaSky,
   NEBULA_PRESETS,
   type NebulaWorldPreset,
@@ -16,11 +17,14 @@ import {
 } from '@/scene/ProceduralNebula';
 import { createNebulaSky } from '@/scene/NebulaSky';
 
-type ViewMode = 'pure' | 'split';
+import { PROCEDURAL_NEBULA_FRAGMENT } from '@/scene/shaders/proceduralNebula';
+import { NEBULA_FIELD_FRAGMENT } from '@/scene/shaders/nebulaField';
+
+type ViewMode = 'pure' | 'field' | 'split' | 'legacy';
 
 interface SliderConfig {
-  id: 'turbulence' | 'dust' | 'rim' | 'flowSpeed' | 'exposure';
-  uniform: 'uTurbulence' | 'uDust' | 'uRim' | 'uFlowSpeed' | 'uExposure';
+  id: 'turbulence' | 'dust' | 'rim' | 'flowSpeed' | 'surgeWave' | 'exposure';
+  uniform: 'uTurbulence' | 'uDust' | 'uRim' | 'uFlowSpeed' | 'uSurgeWave' | 'uExposure';
   label: string;
   min: number;
   max: number;
@@ -33,8 +37,12 @@ const SLIDERS: readonly SliderConfig[] = [
   { id: 'dust', uniform: 'uDust', label: 'Dust Pillars', min: 0.2, max: 1.8, step: 0.02, defaultValue: 1.0 },
   { id: 'rim', uniform: 'uRim', label: 'Backlight Rim', min: 0.2, max: 2.0, step: 0.02, defaultValue: 1.0 },
   { id: 'flowSpeed', uniform: 'uFlowSpeed', label: 'Flow Speed', min: 0.0, max: 2.5, step: 0.05, defaultValue: 1.0 },
+  { id: 'surgeWave', uniform: 'uSurgeWave', label: 'Light Echo', min: 0.0, max: 2.0, step: 0.02, defaultValue: 1.0 },
   { id: 'exposure', uniform: 'uExposure', label: 'Exposure', min: 0.6, max: 1.6, step: 0.02, defaultValue: 1.0 },
 ];
+
+const WARP_PULSE_DURATION = 2.4;
+const MAX_CURSOR_VEL = 1.6;
 
 const WORLD_GLYPHS: Record<NebulaWorldPresetKey, string> = {
   earth: '♁',
@@ -118,6 +126,8 @@ function boot(): void {
   const playIconPause = getEl<HTMLElement>('play-icon-pause');
   const playIconPlay = getEl<HTMLElement>('play-icon-play');
   const starsToggle = getEl<HTMLButtonElement>('stars-toggle');
+  const warpPulseBtn = getEl<HTMLButtonElement>('warp-pulse-btn');
+  const warpPulseLabel = getEl<HTMLElement>('warp-pulse-label');
   const errorBox = getEl<HTMLElement>('webgl-error');
   const errorText = getEl<HTMLElement>('webgl-error-text');
 
@@ -154,14 +164,29 @@ function boot(): void {
   const proceduralScene = new THREE.Scene();
   const proceduralSky = createProceduralNebulaSky(farEarth, {
     standalone: true,
+    fragmentShader: PROCEDURAL_NEBULA_FRAGMENT,
     turbulence: 1.0,
     dust: 1.0,
     rim: 1.0,
     flowSpeed: 1.0,
+    surgeWave: 1.0,
     exposure: 1.0,
     detail: window.innerWidth <= 640 ? 0.78 : 1.0,
   });
   proceduralScene.add(proceduralSky);
+
+  // Both halves sample the exact same clock, camera, controls and star canvas.
+  const fieldScene = new THREE.Scene();
+  const fieldMaterial = new THREE.ShaderMaterial({
+    uniforms: proceduralSky.material.uniforms,
+    vertexShader: proceduralSky.material.vertexShader,
+    fragmentShader: NEBULA_FIELD_FRAGMENT,
+    transparent: true,
+    depthWrite: false,
+  });
+  const fieldSky = new THREE.Mesh(proceduralSky.geometry, fieldMaterial);
+  fieldSky.frustumCulled = false;
+  fieldScene.add(fieldSky);
 
   const textureScene = new THREE.Scene();
   let textureSky: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> | null = null;
@@ -186,6 +211,12 @@ function boot(): void {
     targetCursorY: 0,
     cursorX: 0,
     cursorY: 0,
+    cursorVelX: 0,
+    cursorVelY: 0,
+    pointerActive: false,
+    surge: 0,
+    warpActive: false,
+    warpElapsed: 0,
     pan: NEBULA_PRESETS[0]!.pan,
     targetPan: NEBULA_PRESETS[0]!.pan,
     tint: new THREE.Vector4(...NEBULA_PRESETS[0]!.tint),
@@ -205,6 +236,7 @@ function boot(): void {
   let sampleStart = lastNow;
   let sampleFrames = 0;
   let sampleDtSum = 0;
+  let consecutiveSlowFrames = 0;
 
   function syncSliderVisual(input: HTMLInputElement, cfg: SliderConfig, value: number): void {
     const pct = ((value - cfg.min) / (cfg.max - cfg.min)) * 100;
@@ -316,7 +348,7 @@ function boot(): void {
 
   function ensureTextureSky(): void {
     if (textureSky || textureFailed) return;
-    splitRightLabel.textContent = 'CURRENT TEXTURE · loading…';
+
     nebulaTexture = textureLoader.load(
       '/textures/nebula.webp',
       (tex) => {
@@ -328,7 +360,7 @@ function boot(): void {
         tex.wrapT = THREE.MirroredRepeatWrapping;
         tex.colorSpace = THREE.NoColorSpace;
         textureLoaded = true;
-        splitRightLabel.textContent = 'CURRENT TEXTURE · nebula.webp';
+        updateRightLabel();
         syncUniforms();
         renderFrame();
       },
@@ -336,7 +368,7 @@ function boot(): void {
       () => {
         if (disposed) return;
         textureFailed = true;
-        splitRightLabel.textContent = 'TEXTURE · unavailable';
+        updateRightLabel();
       },
     );
     nebulaTexture.wrapS = THREE.MirroredRepeatWrapping;
@@ -346,17 +378,23 @@ function boot(): void {
     syncUniforms();
   }
 
+  function updateRightLabel(): void {
+    splitRightLabel.textContent = state.mode !== 'legacy' ? 'C · Multiscale'
+      : textureFailed ? 'Texture unavailable' : textureLoaded ? 'Legacy · WebP' : 'Loading…';
+  }
+
   function setMode(next: ViewMode): void {
     state.mode = next;
     document.body.dataset.mode = next;
-    splitLayer.hidden = next !== 'split';
+    splitLayer.hidden = next !== 'split' && next !== 'legacy';
     for (const btn of modeButtons) {
       const active = btn.dataset.mode === next;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
-    if (next === 'split') {
-      ensureTextureSky();
+    if (!splitLayer.hidden) {
+      if (next === 'legacy') ensureTextureSky();
+      updateRightLabel();
       updateDividerDom();
     }
     renderFrame();
@@ -371,7 +409,7 @@ function boot(): void {
   function setSplitRatio(ratio: number): void {
     state.splitRatio = clamp(ratio, 0.08, 0.92);
     updateDividerDom();
-    if (state.mode === 'split') renderFrame();
+    if (!splitLayer.hidden) renderFrame();
   }
 
   function setResScale(scale: number): void {
@@ -416,7 +454,29 @@ function boot(): void {
       sampleStart = performance.now();
       sampleFrames = 0;
       sampleDtSum = 0;
+      consecutiveSlowFrames = 0;
     }
+  }
+
+  function syncWarpButtonUi(): void {
+    const active = state.warpActive && !reducedMotion;
+    warpPulseBtn.classList.toggle('is-pulsing', active);
+    warpPulseBtn.classList.toggle('is-reduced', reducedMotion);
+    warpPulseBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    warpPulseBtn.setAttribute('aria-disabled', reducedMotion ? 'true' : 'false');
+    warpPulseBtn.title = reducedMotion
+      ? 'Warp pulse disabled in reduced-motion mode'
+      : 'Trigger interstellar warp surge pulse (W)';
+    warpPulseLabel.textContent = active ? 'Warp Active' : 'Warp Pulse';
+  }
+
+  function triggerWarpPulse(): void {
+    if (reducedMotion || state.warpActive) return;
+    if (state.paused) setPaused(false);
+    state.warpActive = true;
+    state.warpElapsed = 0;
+    state.surge = 0;
+    syncWarpButtonUi();
   }
 
   function setStarsVisible(visible: boolean): void {
@@ -466,8 +526,9 @@ function boot(): void {
     p.clock!.value = state.clock;
     p.aspect!.value = aspect;
     p.pan!.value = state.pan;
-    p.surge!.value = 0;
+    p.surge!.value = state.surge;
     (p.cursor!.value as THREE.Vector2).set(state.cursorX, state.cursorY);
+    (p.uCursorVel!.value as THREE.Vector2).set(state.cursorVelX, state.cursorVelY);
     (p.tint!.value as THREE.Vector4).copy(state.tint);
 
     if (textureSky) {
@@ -475,7 +536,7 @@ function boot(): void {
       t.clock!.value = state.clock;
       t.aspect!.value = aspect;
       t.pan!.value = state.pan;
-      t.surge!.value = 0;
+      t.surge!.value = state.surge;
       (t.cursor!.value as THREE.Vector2).set(state.cursorX, state.cursorY);
       (t.tint!.value as THREE.Vector4).copy(state.tint);
     }
@@ -506,7 +567,7 @@ function boot(): void {
     const h = state.cssHeight;
     renderer.clear();
 
-    if (state.mode === 'split') {
+    if (!splitLayer.hidden) {
       const splitX = Math.round(state.splitRatio * w);
       renderer.setScissorTest(true);
 
@@ -515,26 +576,22 @@ function boot(): void {
       renderer.setScissor(0, 0, splitX, h);
       renderer.render(proceduralScene, camera);
 
-      // Right half: existing texture-based nebula.webp
-      if (textureSky && textureLoaded) {
-        renderer.setViewport(0, 0, w, h);
-        renderer.setScissor(splitX, 0, Math.max(0, w - splitX), h);
-        renderer.render(textureScene, camera);
-      }
+      renderer.setScissor(splitX, 0, w - splitX, h);
+      if (state.mode === 'split') renderer.render(fieldScene, camera);
+      else if (textureLoaded) renderer.render(textureScene, camera);
 
       renderer.setScissorTest(false);
     } else {
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, w, h);
-      renderer.render(proceduralScene, camera);
+      renderer.render(state.mode === 'field' ? fieldScene : proceduralScene, camera);
     }
   }
 
   // Wire controls
   for (const btn of modeButtons) {
     btn.addEventListener('click', () => {
-      const next = btn.dataset.mode === 'split' ? 'split' : 'pure';
-      setMode(next);
+      setMode(btn.dataset.mode as ViewMode);
     });
   }
 
@@ -551,6 +608,7 @@ function boot(): void {
   playToggleBar.addEventListener('click', () => setPaused(!state.paused));
   playTogglePanel.addEventListener('click', () => setPaused(!state.paused));
   starsToggle.addEventListener('click', () => setStarsVisible(!state.starsVisible));
+  warpPulseBtn.addEventListener('click', triggerWarpPulse);
 
   // Split divider drag & keyboard control
   function pointerToRatio(clientX: number): number {
@@ -599,14 +657,16 @@ function boot(): void {
     }
   });
 
-  // Subtle damped pointer parallax across viewport
+  // Subtle damped pointer parallax & foreground veil velocity coupling
   const onWindowPointerMove = (event: PointerEvent) => {
     if (reducedMotion || state.draggingSplit || event.pointerType !== 'mouse') return;
+    state.pointerActive = true;
     state.targetCursorX = (event.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
     state.targetCursorY = -(event.clientY / Math.max(1, window.innerHeight)) * 2 + 1;
   };
 
   const onWindowPointerLeave = () => {
+    state.pointerActive = false;
     state.targetCursorX = 0;
     state.targetCursorY = 0;
   };
@@ -629,7 +689,12 @@ function boot(): void {
     }
     if (lower === 's') {
       event.preventDefault();
-      setMode(state.mode === 'pure' ? 'split' : 'pure');
+      setMode(state.mode === 'split' ? 'field' : 'split');
+      return;
+    }
+    if (lower === 'w') {
+      event.preventDefault();
+      triggerWarpPulse();
       return;
     }
     if (event.code === 'Space' && tag !== 'BUTTON' && tag !== 'A' && target !== splitDivider) {
@@ -653,10 +718,16 @@ function boot(): void {
   const onMotionChange = (event: MediaQueryListEvent) => {
     reducedMotion = event.matches;
     if (reducedMotion) {
+      state.pointerActive = false;
       state.targetCursorX = 0;
       state.targetCursorY = 0;
       state.cursorX = 0;
       state.cursorY = 0;
+      state.cursorVelX = 0;
+      state.cursorVelY = 0;
+      state.warpActive = false;
+      state.warpElapsed = 0;
+      state.surge = 0;
       state.tint.copy(state.targetTint);
       state.pan = state.targetPan;
       setPaused(true);
@@ -664,8 +735,21 @@ function boot(): void {
       drawStars(state.clock);
       renderFrame();
     }
+    syncWarpButtonUi();
   };
   reducedMotionQuery.addEventListener('change', onMotionChange);
+
+  const onVisibilityChange = () => {
+    lastNow = performance.now();
+    sampleStart = lastNow;
+    sampleFrames = 0;
+    sampleDtSum = 0;
+    consecutiveSlowFrames = 0;
+    if (document.hidden) {
+      state.pointerActive = false;
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   const onContextLost = (event: Event) => {
     event.preventDefault();
@@ -675,7 +759,7 @@ function boot(): void {
   };
   nebulaCanvas.addEventListener('webglcontextlost', onContextLost);
 
-  // Rolling FPS / frame time telemetry
+  // Rolling FPS / frame time telemetry with anti-throttle guard
   function tick(now: number): void {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
@@ -684,12 +768,27 @@ function boot(): void {
     lastNow = now;
     const dt = Math.min(rawDt * 0.001, 0.1);
 
+    let dirty = !state.paused && !reducedMotion;
     if (!state.paused && !reducedMotion) {
       state.clock += dt;
+
+      if (state.warpActive) {
+        state.warpElapsed += dt;
+        const u = clamp(state.warpElapsed / WARP_PULSE_DURATION, 0, 1);
+        state.surge = Math.pow(Math.sin(Math.PI * u), 1.4);
+        if (state.warpElapsed >= WARP_PULSE_DURATION) {
+          state.warpActive = false;
+          state.warpElapsed = 0;
+          state.surge = 0;
+          syncWarpButtonUi();
+        }
+      }
+      advanceNebula(proceduralSky.material.uniforms, dt);
     }
 
-    // Exponentially damp pointer parallax & palette transitions
-    let dirty = !state.paused && !reducedMotion;
+    // Exponentially damp pointer parallax, foreground velocity & palette transitions
+    const prevCursorX = state.cursorX;
+    const prevCursorY = state.cursorY;
     const cursorBlend = reducedMotion ? 1 : 1 - Math.exp(-dt * 4.5);
     const nextCursorX = state.cursorX + (state.targetCursorX - state.cursorX) * cursorBlend;
     const nextCursorY = state.cursorY + (state.targetCursorY - state.cursorY) * cursorBlend;
@@ -697,6 +796,40 @@ function boot(): void {
       state.cursorX = nextCursorX;
       state.cursorY = nextCursorY;
       dirty = true;
+    } else if (state.cursorX !== state.targetCursorX || state.cursorY !== state.targetCursorY) {
+      state.cursorX = state.targetCursorX;
+      state.cursorY = state.targetCursorY;
+      dirty = true;
+    }
+
+    if (reducedMotion) {
+      if (state.cursorVelX !== 0 || state.cursorVelY !== 0) {
+        state.cursorVelX = 0;
+        state.cursorVelY = 0;
+        dirty = true;
+      }
+    } else {
+      const canCoupleVel = state.pointerActive && !state.paused && !document.hidden && dt > 0.0001;
+      const targetVelX = canCoupleVel ? (state.cursorX - prevCursorX) / dt : 0;
+      const targetVelY = canCoupleVel ? (state.cursorY - prevCursorY) / dt : 0;
+      const velBlend = 1 - Math.exp(-dt * 10.0);
+      let nextVelX = state.cursorVelX + (targetVelX - state.cursorVelX) * velBlend;
+      let nextVelY = state.cursorVelY + (targetVelY - state.cursorVelY) * velBlend;
+      const velLen = Math.hypot(nextVelX, nextVelY);
+      if (velLen > MAX_CURSOR_VEL) {
+        const scale = MAX_CURSOR_VEL / velLen;
+        nextVelX *= scale;
+        nextVelY *= scale;
+      }
+      if (Math.abs(nextVelX) < 0.0005 && Math.abs(nextVelY) < 0.0005) {
+        nextVelX = 0;
+        nextVelY = 0;
+      }
+      if (Math.abs(nextVelX - state.cursorVelX) > 0.0002 || Math.abs(nextVelY - state.cursorVelY) > 0.0002 || (nextVelX === 0 && state.cursorVelX !== 0) || (nextVelY === 0 && state.cursorVelY !== 0)) {
+        state.cursorVelX = nextVelX;
+        state.cursorVelY = nextVelY;
+        dirty = true;
+      }
     }
 
     const paletteBlend = reducedMotion ? 1 : 1 - Math.exp(-dt * 4.2);
@@ -725,21 +858,37 @@ function boot(): void {
       if (state.starsVisible) drawStars(state.clock);
       renderFrame();
 
-      sampleFrames += 1;
-      sampleDtSum += rawDt;
-      if (now - sampleStart >= 480) {
-        const avgMs = sampleDtSum / Math.max(1, sampleFrames);
-        const fps = Math.round(1000 / Math.max(0.1, avgMs));
-        fpsValue.textContent = String(fps);
-        msValue.textContent = `${avgMs.toFixed(1)} ms`;
-        sampleStart = now;
-        sampleFrames = 0;
-        sampleDtSum = 0;
+      if (!state.paused && !reducedMotion && !document.hidden) {
+        // Ignore isolated background/tab-throttle spikes (>80 ms) while still reporting
+        // genuine sustained slowdowns (3+ consecutive slow frames).
+        if (rawDt > 250) {
+          sampleStart = now;
+          sampleFrames = 0;
+          sampleDtSum = 0;
+          consecutiveSlowFrames = 0;
+        } else if (rawDt > 80 && consecutiveSlowFrames < 2) {
+          consecutiveSlowFrames += 1;
+        } else {
+          if (rawDt > 80) consecutiveSlowFrames += 1;
+          else consecutiveSlowFrames = 0;
+          sampleFrames += 1;
+          sampleDtSum += rawDt;
+          if (now - sampleStart >= 480) {
+            const avgMs = sampleDtSum / Math.max(1, sampleFrames);
+            const fps = Math.round(1000 / Math.max(0.1, avgMs));
+            fpsValue.textContent = String(fps);
+            msValue.textContent = `${avgMs.toFixed(1)} ms`;
+            sampleStart = now;
+            sampleFrames = 0;
+            sampleDtSum = 0;
+          }
+        }
       }
     } else if (state.paused || reducedMotion) {
       sampleStart = now;
       sampleFrames = 0;
       sampleDtSum = 0;
+      consecutiveSlowFrames = 0;
     }
   }
 
@@ -754,7 +903,9 @@ function boot(): void {
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('resize', onResize);
     reducedMotionQuery.removeEventListener('change', onMotionChange);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
 
+    fieldMaterial.dispose();
     proceduralSky.geometry.dispose();
     proceduralSky.material.dispose();
     if (textureSky) {
@@ -769,8 +920,9 @@ function boot(): void {
 
   // Initial sync & render
   setPaused(reducedMotion);
+  syncWarpButtonUi();
   selectPreset(NEBULA_PRESETS[0]!, true);
-  setMode('pure');
+  setMode('split');
   resize();
   renderFrame();
   rafId = requestAnimationFrame(tick);

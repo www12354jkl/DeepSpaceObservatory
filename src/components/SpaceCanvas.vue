@@ -24,6 +24,7 @@ import { profile } from '@/data/profile';
 
 import type { PlotFrame } from '@/data/telemetryPlot';
 const props = defineProps<{
+  nebulaSpeed: number;
   plot: PlotFrame | null;
   surveySite: LunarLabId | null;
   terminatorParams: { sunAngle: number; scatter: number };
@@ -757,6 +758,7 @@ onMounted(() => {
     setPhase: (phase) => engine?.setLunarPhase(phase),
   });
 
+  engine.nebulaSpeed = props.nebulaSpeed;
   engine.setTelemetryPlot(props.plot);
   engine.setUranusMilestone(selectedMilestone.value);
   engine.setTerminatorParams(props.terminatorParams.sunAngle, props.terminatorParams.scatter);
@@ -822,6 +824,7 @@ watch(() => props.marsSurface, (surface) => {
 watch(() => props.marsHoveredStation, (id) => engine?.setMarsHoveredStation(id));
 watch(() => props.marsTerminalFocus, (progress) => engine?.setMarsTerminalFocus(progress));
 
+watch(() => props.nebulaSpeed, speed => { if (engine) engine.nebulaSpeed = speed; });
 watch(() => props.plot, plot => engine?.setTelemetryPlot(plot));
 watch(selectedMilestone, (index) => engine?.setUranusMilestone(index));
 

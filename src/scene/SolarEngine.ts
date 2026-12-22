@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { LunarSurveyScene } from './LunarSurveyScene';
 import { LunarSurvey } from './LunarSurvey';
 import { createNebulaSky, createOrbiter } from './NebulaSky';
-import { createProceduralNebulaSky } from './ProceduralNebula';
+import { advanceNebula, createProceduralNebulaSky } from './ProceduralNebula';
 import { WORLDS, type WorldKey } from '@/config/worlds';
 import type { MarsTargetId } from '@/data/marsProjects';
 import { LUNAR_LABS, type LunarLabId } from '@/data/lunarLabs';
@@ -23,6 +23,10 @@ import {
   URANUS_RING_VERTEX_SHADER,
   URANUS_SURFACE_FRAGMENT_SHADER,
 } from './shaders/planetShaders';
+import {
+  PROCEDURAL_URANUS_FRAGMENT,
+  PROCEDURAL_URANUS_VERTEX,
+} from './shaders/proceduralUranus';
 
 export type FlightSpeedMode = 'cruise' | 'warp';
 export type SolarClockMode = 'realtime' | 'slow' | 'manual';
@@ -324,9 +328,13 @@ export class SolarEngine {
   private orbiter?: THREE.Group;
   private orbiterSunLight?: THREE.DirectionalLight;
   readonly skyCursor = new THREE.Vector2();
+  private readonly skyPrevCursor = new THREE.Vector2();
+  private readonly skyCursorVel = new THREE.Vector2();
+  nebulaSpeed = 1;
   private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 140);
   private callbacks: SolarEngineCallbacks;
   private motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  private coarsePointerQuery = window.matchMedia('(pointer: coarse)');
   private disposed = false;
   private ready = false;
 
@@ -338,6 +346,7 @@ export class SolarEngine {
   private readonly moonEarthshineUniform = { value: 0.48 };
   private readonly cloudShiftUniform = { value: 0 };
   private readonly uranusRimGain = { value: 1 };
+  private readonly uranusSunLocal = { value: new THREE.Vector3(-0.6, 0.5, 0.6).normalize() };
   private readonly detailPointer = new THREE.Vector2();
   private readonly detailDrift = new THREE.Vector2();
   private detailBreathElapsed = 0;
@@ -909,6 +918,10 @@ export class SolarEngine {
       const useTextureNebula =
         typeof window !== 'undefined' &&
         new URLSearchParams(window.location.search).get('nebula') === 'texture';
+      const useLegacyUranus =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('uranus') === 'legacy';
+      const useProceduralUranus = !useLegacyUranus;
       if (useTextureNebula) {
         const gas = this.trackTexture(this.textureLoader.load('/textures/nebula.webp', () => {
           if (!this.disposed && this.ready && this.motionQuery.matches) this.render(0);
@@ -1016,25 +1029,51 @@ export class SolarEngine {
           globe.rotation.set(this.moonPitch, this.moonYaw, world.tilt, 'ZXY');
           group.add(globe);
         } else {
-          const material = surfaceBase.clone();
-          // 显式共享 light 与 cloudShift，避免 ShaderMaterial.clone() 深拷贝断联
-          material.uniforms.light = this.lightUniform;
-          material.uniforms.cloudShift = this.cloudShiftUniform;
-          material.uniforms.day.value = dayTextures[idx] ?? earthPlaceholderBlack;
-          material.uniforms.isEarth.value = world.key === 'earth';
-          material.uniforms.rim.value.setHex(world.rim);
-
-          if (world.key === 'earth') {
-            // ShaderMaterial.clone() also clones texture uniforms, so bind the warmed maps after cloning.
-            material.uniforms.clouds.value = earthClouds;
-            material.uniforms.night.value = earthNight;
-            material.uniforms.specular.value = earthSpecular;
-            this.earthMaterial = material;
-          } else if (world.key === 'mars') {
-            this.marsMaterial = material;
-          } else {
-            material.fragmentShader = URANUS_SURFACE_FRAGMENT_SHADER;
+          let material: THREE.ShaderMaterial;
+          if (world.key === 'uranus' && useProceduralUranus) {
+            material = new THREE.ShaderMaterial({
+              uniforms: {
+                light: this.lightUniform,
+                rim: { value: new THREE.Color(world.rim) },
+                rimGain: this.uranusRimGain,
+                clock: this.ringClock,
+                sunLocal: this.uranusSunLocal,
+                uBandDepth: { value: 1 },
+                uPolarHood: { value: 1 },
+                uStorms: { value: 1 },
+                uWindSpeed: { value: 1 },
+                uLimbHaze: { value: 1 },
+                uRingShadow: { value: 1 },
+              },
+              vertexShader: PROCEDURAL_URANUS_VERTEX,
+              fragmentShader: PROCEDURAL_URANUS_FRAGMENT,
+            });
+            // 显式绑定共享 uniform 引用，避免 ShaderMaterial 构造函数深拷贝断联
+            material.uniforms.light = this.lightUniform;
             material.uniforms.rimGain = this.uranusRimGain;
+            material.uniforms.clock = this.ringClock;
+            material.uniforms.sunLocal = this.uranusSunLocal;
+          } else {
+            material = surfaceBase.clone();
+            // 显式共享 light 与 cloudShift，避免 ShaderMaterial.clone() 深拷贝断联
+            material.uniforms.light = this.lightUniform;
+            material.uniforms.cloudShift = this.cloudShiftUniform;
+            material.uniforms.day.value = dayTextures[idx] ?? earthPlaceholderBlack;
+            material.uniforms.isEarth.value = world.key === 'earth';
+            material.uniforms.rim.value.setHex(world.rim);
+
+            if (world.key === 'earth') {
+              // ShaderMaterial.clone() also clones texture uniforms, so bind the warmed maps after cloning.
+              material.uniforms.clouds.value = earthClouds;
+              material.uniforms.night.value = earthNight;
+              material.uniforms.specular.value = earthSpecular;
+              this.earthMaterial = material;
+            } else if (world.key === 'mars') {
+              this.marsMaterial = material;
+            } else {
+              material.fragmentShader = URANUS_SURFACE_FRAGMENT_SHADER;
+              material.uniforms.rimGain = this.uranusRimGain;
+            }
           }
 
           const haloScale = world.key === 'earth' ? 1.043 : world.key === 'uranus' ? 1.035 : 1.028;
@@ -2414,6 +2453,13 @@ export class SolarEngine {
       this.globes[2]?.rotateY(spinStep);
       this.uranusSpinAngle += spinStep;
     }
+    if (this.globes[2]) {
+      this.tempInvQuat.copy(this.globes[2].quaternion).invert();
+      this.uranusSunLocal.value
+        .copy(this.ringSunDirection)
+        .applyQuaternion(this.tempInvQuat)
+        .normalize();
+    }
 
     // 生长式三维贝塞尔虚线航道
     if (this.pathLine && this.pathGeometry) {
@@ -2710,13 +2756,35 @@ export class SolarEngine {
 
     if (this.sky) {
       const sky = this.sky.material.uniforms;
-      if (!this.motionQuery.matches) sky.clock.value += dt;
+      if (!this.motionQuery.matches) {
+        sky.clock.value += dt;
+        if (!compact && !this.coarsePointerQuery.matches && dt > 0.0001) {
+          const safeDt = Math.max(dt, 1 / 240);
+          const rawVx = (this.skyCursor.x - this.skyPrevCursor.x) / safeDt;
+          const rawVy = (this.skyCursor.y - this.skyPrevCursor.y) / safeDt;
+          const rawSpeed = Math.hypot(rawVx, rawVy);
+          const maxVel = 1.6;
+          const scale = rawSpeed > maxVel ? maxVel / rawSpeed : 1;
+          const alpha = 1 - Math.exp(-dt * 12);
+          this.skyCursorVel.x += (rawVx * scale - this.skyCursorVel.x) * alpha;
+          this.skyCursorVel.y += (rawVy * scale - this.skyCursorVel.y) * alpha;
+          if (this.skyCursorVel.lengthSq() < 1e-6) this.skyCursorVel.set(0, 0);
+        } else if (compact || this.coarsePointerQuery.matches) {
+          this.skyCursorVel.set(0, 0);
+        }
+        this.skyPrevCursor.copy(this.skyCursor);
+      } else {
+        this.skyCursorVel.set(0, 0);
+        this.skyPrevCursor.copy(this.skyCursor);
+      }
       sky.aspect.value = aspect;
       sky.cursor.value.copy(this.skyCursor);
       sky.pan.value = spacePan;
       sky.surge.value = warpFactor;
       sky.tint.value.set(marsBlend, uranusBlend, moonBlend, saturnBlend);
       if (sky.uDetail) sky.uDetail.value = compact ? 0.65 : 1.0;
+      if (sky.uCursorVel) sky.uCursorVel.value.copy(this.skyCursorVel);
+      if (!this.motionQuery.matches) advanceNebula(sky, dt, this.nebulaSpeed);
       if (this.orbiterSunLight) {
         this.orbiterSunLight.position.copy(this.ringSunDirection).multiplyScalar(6);
       }

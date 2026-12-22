@@ -131,3 +131,33 @@
   - 0 KB 行星贴图真 3D 球面采样（Dave Hoskins `hash31` + 五次平滑 `vnoise3` + 56s 双相位无缝差动纬向风切变 + 约 14 条卡西尼云带与高频 `fwidth` 抗闪烁微丝 + 3 个反气旋椭圆风暴 + $C^\infty$ 有机北极六边形与“卡西尼玫瑰”极涡眼 + 精确环影与 `dive` 黄金边缘光剪影）；经 v1 → v2 视觉精修彻底消除晨昏线锯齿并校准 4K 奶油桃金色温，设为全站默认（保留 `?saturn=texture` 回退并同步 `App.vue` 土星左下角署名）。
   - 配套独立单画布 4K 剪裁分屏实验室 `saturn-lab.html`（三卡西尼机位、`8%–92%` 拖拽/键盘分屏线、实时 5 项着色器参数抽屉）；实机验收确认默认 `/saturn` 与 `/saturn/telemetry` 零加载 `saturn-2k/4k.webp` 与 `nebula*.webp`，桌面 **174–182 FPS（5.55 ms）**、移动端 360/390px **141 FPS** 零溢出。
 - **构建与验证**：`pnpm test:telemetry`（5/5）、`pnpm typecheck`（0 错）、`pnpm build`（1.33 s，仅输出 `dist/index.html`，`dist/assets/*` 零隐私与实验页泄漏）、`git diff --check` 全部通过。
+
+### 2026-12-22 · Codex 修复土星云带周期跳变
+
+- 修正 proceduralSaturn.ts 双相位余弦混合权重，使每组云纹在自身坐标回绕时权重为零。保留 56 秒周期和原风速。
+- Ego Browser 在 saturn-lab.html 固定 1000×640 视口，默认风速下采样跨越 28 秒、56 秒的相邻帧（间隔约 16.7 ms）。红通道差值 ≥3 的像素数分别从 13,176、13,264 降至 0、0，修复后最大差值均为 1。
+- pnpm typecheck 和 pnpm build 通过，Vite 提示主包超过 500 kB。
+
+### 2026-12-22 · Codex 星云深时观测
+
+- 保留现有五套色彩与实验室，稳定尘埃柱和远景，细丝沿亮边向外逸散。用局部光回声替代整条周期扫描，弱化鼠标与飞行视差。属于艺术化延时表现。
+- 顶栏星系图标切换 Real Time（冻结云气演化）、Deep Time（默认）、Time Lapse（5 倍）。独立累积星云时间，跟随行星调速，不影响卫星或地球时钟。减少动态效果时隐藏选择器并暂停星云演化。
+- Ego Browser 检查 1280×800、390×844，手机无横向溢出。WebGL 采样三档及地球→火星→地球，时间未倒退，Real Time 增量为 0，采样无 GL 错误。星云实验室连续帧正常渲染，测试期间曾显示 10 FPS，未作本机性能定论。未逐星球长时回归。
+- pnpm typecheck、pnpm build 通过，Vite 提示主包超过 500 kB。
+
+### 2026-12-22 · Codex 星云实验室 C 版
+
+- 新增实验室专用 nebulaField.ts，使用多尺度密度场、暗尘透射、局部电离亮边与光回声。第一版中心过暗，第二版叠加独立细丝层并降低扭曲。主站渲染入口保持原样。
+- nebula-lab.html 默认左侧现版、右侧 Field C，共用相机、时间、参数与星点。S 切换 C 版与分屏，Legacy 保留旧贴图比较。
+- Ego Browser 检查 1280×800 分屏、390×844 单幅、分隔线拖动到 31%、旧贴图加载和五套主题，WebGL 采样均无错误。帧率读数有波动，未作性能基准。pnpm typecheck、pnpm build、git diff --check 通过，保留主包大小警告。
+
+### 2026-12-22 · Codex 将 Field C 接入主站
+
+- 五个轨道页默认使用 Field C，复用地球日出和旋涡星系，保留独立星云时钟。主站单独压暗导航、航向尺和竖屏文字区域。实验室左侧 Ridge 保留旧版，右侧 Field C 保留原始亮度。
+- Ego Browser 检查五个轨道页，WebGL 错误采样均为 0。调光后复核 1280×800 与 390×844 首页及实验室分屏。pnpm typecheck、pnpm build 通过，仍有主包大小提示。
+
+
+### 2026-12-22 · Antigravity（Swarm）· 纯代码 3D 球面天王星默认上线与星云涌动联调
+
+- 新增 `src/scene/shaders/proceduralUranus.ts` 与新旧分屏对比实验室 `uranus-lab.html`（`src/uranusLab.ts`、`src/uranusLab.css`）：0 KB 行星贴图 3D 球面采样天青玉冰巨星云带、JWST 非对称乳白极冠与有机极圈、甲烷冰亮云暴与哈勃暗涡、8 道竖环精确投影及丝滑晨昏线；根据用户实机反馈移除夜侧 59° 磁轴极光斑并同步将控制项精简为 `Limb Haze`，同时参照 Codex 土星修复同步修正 `proceduralUranus.ts` 64s 双相位余弦混合符号消除 32s/64s 周期跳变。
+- 将纯代码天王星切换为全站默认（保留 `?uranus=legacy` 回退），同步更新 `src/App.vue` 土星/天王星纯代码左下角署名及 `uranus-lab.html` 跳转链接；配合 Codex `Field C` 全天域星云与顶栏 `Deep Time` 变速器完成全站 5 路由默认复验（`/uranus`、`/uranus/profile`、`/uranus?uranus=legacy`、`/`、`/saturn`），全流程 0 报错/0 着色器警告/0 贴图加载；`pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.42s，`leaks=0`，`dist/index.html`）与 `git diff --check` 全绿。

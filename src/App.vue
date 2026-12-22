@@ -47,7 +47,9 @@ const {
 const useTextureSaturn =
   typeof window !== 'undefined' &&
   new URLSearchParams(window.location.search).get('saturn') === 'texture';
-const isProceduralSaturn = computed(() => renderedWorld.value === 'saturn' && !useTextureSaturn);
+const isProceduralWorld = computed(
+  () => renderedWorld.value === 'uranus' || (renderedWorld.value === 'saturn' && !useTextureSaturn),
+);
 
 const VIEW_MAP: Record<WorldKey, Component> = {
   earth: EarthHomeView,
@@ -158,6 +160,8 @@ const terminatorParams = ref<{ sunAngle: number; scatter: number }>({
   scatter: terminatorScatterControl.defaultValue,
 });
 const surveyZoom = ref(0);
+const nebulaSpeed = ref(1);
+const proceduralSky = new URLSearchParams(window.location.search).get('nebula') !== 'texture';
 const marsTargets = ref<MarsTargetPoint[]>([]);
 const marsTerminalQuad = shallowRef<MarsTerminalQuad | null>(null);
 const marsTerminalFocus = ref(0);
@@ -187,6 +191,7 @@ const plateCatalogText = computed(() => {
 
 <template>
   <SpaceCanvas
+    :nebula-speed="nebulaSpeed"
     :plot="showTelemetry && !isHudClean && !isStarMapOpen ? telemetryPlot : null"
     :survey-site="activeLunarSurvey"
     :terminator-params="terminatorParams"
@@ -211,7 +216,11 @@ const plateCatalogText = computed(() => {
     }"
   >
     <ObservatoryHud v-show="showOrbitUi" class="shell-fg" />
-    <TopBar class="shell-fg" />
+    <TopBar
+      v-model:nebula-speed="nebulaSpeed"
+      :show-nebula="proceduralSky && showOrbitUi && !showDetail && !isHudClean"
+      class="shell-fg"
+    />
 
     <main v-show="showOrbitUi" class="content-slot shell-fg" :inert="isHudClean">
       <div class="identity" :inert="showDetail || surveyZoom > 0">
@@ -261,7 +270,7 @@ const plateCatalogText = computed(() => {
     <LunarPhaseControl :show-orbit-ui="showOrbitUi" class="shell-fg detail-hide" :inert="showDetail || surveyZoom > 0 || isHudClean" />
 
     <footer v-show="showOrbitUi" class="site-footer shell-fg detail-hide" :inert="showDetail || surveyZoom > 0 || isHudClean">
-      <span v-if="isProceduralSaturn">Procedural GLSL atmosphere · 0 KB surface textures</span>
+      <span v-if="isProceduralWorld">Procedural GLSL atmosphere · 0 KB surface textures</span>
       <span v-else>
         <template v-if="renderedWorld === 'moon'">
           <a href="https://svs.gsfc.nasa.gov/4720/" target="_blank" rel="noreferrer">Lunar maps · NASA SVS</a> ·

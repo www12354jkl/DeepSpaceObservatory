@@ -31,6 +31,39 @@ export const PROCEDURAL_NEBULA_VERTEX = /* glsl */ `
   }
 `;
 
+export const OBSERVATORY_OVERLAYS = /* glsl */ `
+  // Subtle Observatory solar-system overlays (gated off inside Nebula Lab).
+  vec3 observatoryOverlays(vec2 uv, vec3 baseLight) {
+    vec3 col = baseLight;
+    float mask = 1.0 - uStandalone;
+    if (mask <= 0.001) return col;
+
+    // Earth sunrise limb flare.
+    vec2 disc = (uv - sunrise.xy) * vec2(aspect, 1.0);
+    float r = length(disc);
+    float glint = exp(-abs(disc.y) * 900.0 - abs(disc.x) * 17.0);
+    col += sunrise.z * (
+      vec3(1.0, 0.56, 0.21) * (0.85 * exp(-r * 34.0) + 0.52 * glint)
+      + vec3(1.0, 0.89, 0.67) * 1.6 * exp(-r * 150.0)
+    );
+
+    // Distant spiral galaxy anchored in upper-left deep space.
+    vec2 q = (uv - vec2(0.33 - pan * 0.045, 0.854) - cursor * 0.003) * vec2(aspect, 1.0);
+    if (length(q) < 0.065) {
+      q = mat2(0.88, -0.48, 0.48, 0.88) * q;
+      q.y *= 3.1;
+      float dist = length(q) * 20.0;
+      float phase = atan(q.y, q.x + 0.00001) * 2.0 - log(0.1 + dist) * 8.0 - clock * 0.054;
+      float arms = pow(0.5 + 0.5 * cos(phase + 0.27 * sin(q.x * 900.0)), 3.0);
+      col += mask * (
+        vec3(0.43, 0.47, 0.86) * (0.17 + 0.45 * arms) * exp(-dist * 2.6)
+        + vec3(1.0, 0.73, 0.56) * 0.85 * exp(-dist * 9.0)
+      ) * (1.0 - smoothstep(0.7, 1.25, dist));
+    }
+    return col;
+  }
+`;
+
 export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
   precision highp float;
 
@@ -47,13 +80,17 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
   uniform float uTurbulence;
   uniform float uDust;
   uniform float uRim;
-  uniform float uFlowSpeed;
+  uniform float uSurgeWave;
   uniform float uExposure;
   uniform float uDetail;
+  uniform vec2 uCursorVel;
+  uniform float uNebulaTime;
 
   const mat2 OCTAVE_ROT = mat2(0.80, -0.60, 0.60, 0.80);
 
   // Trig-free Dave Hoskins scalar hash (fast, zero GPU precision banding).
+  float square(float x) { return x * x; }
+
   float hash21(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
@@ -148,39 +185,48 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
 
   // Porous multi-scale molecular dust heightfield — zero hard plastic edges!
   // Returns density in [0, 1] with natural jagged overhangs, bays, and detached cloudlets.
-  float dustDensity(vec2 p, vec2 softWarp, vec2 basisT, vec2 basisN, float turb, vec2 drift, int octs) {
+  float dustDensity(
+    vec2 p,
+    vec2 softWarp,
+    vec2 basisT,
+    vec2 basisN,
+    float turb,
+    vec2 drift,
+    float billowPhase,
+    float billowAmp,
+    int octs
+  ) {
     float along = dot(p, basisT);
     float across = dot(p, basisN);
     float d = across - canyonCenter(along);
 
     // Sculpt asymmetric fjord bays & bold overhanging Carina pillars along the spine.
-    float bay1 = exp(-pow((along + 0.46) * 3.5, 2.0)) * 0.135;
-    float bay2 = exp(-pow((along - 0.09) * 3.6, 2.0)) * 0.165;
-    float bay3 = exp(-pow((along - 0.62) * 3.4, 2.0)) * 0.115;
-    float spire1 = exp(-pow((along + 0.18) * 6.2, 2.0)) * 0.185;
-    float spire2 = exp(-pow((along - 0.36) * 4.8, 2.0)) * 0.155;
-    float spire3 = exp(-pow((along + 0.68) * 5.5, 2.0)) * 0.120;
+    float bay1 = exp(-square((along + 0.46) * 3.5)) * 0.135;
+    float bay2 = exp(-square((along - 0.09) * 3.6)) * 0.165;
+    float bay3 = exp(-square((along - 0.62) * 3.4)) * 0.115;
+    float spire1 = exp(-square((along + 0.18) * 6.2)) * 0.185;
+    float spire2 = exp(-square((along - 0.36) * 4.8)) * 0.155;
+    float spire3 = exp(-square((along + 0.68) * 5.5)) * 0.120;
     float sculpted = bay1 + bay2 + bay3 - spire1 - spire2 - spire3;
 
     // Gentle non-folding warp preserves natural cloud fluff without marbled rings.
+    // Only exposed ridges erode. Propagate small ripples in the +along direction.
+    float exposed = 1.0 - smoothstep(0.02, 0.25, abs(d + sculpted));
+    float billowBreath = exposed * billowAmp * sin(along * 24.0 + across * 4.0 - billowPhase);
     vec2 sp = vec2(along * 2.95, across * 2.45) + softWarp * (0.48 + 0.36 * turb);
-    float macroCloud = fbm(sp * 1.15, octs, drift * 0.55);
-    float cauliflower = billowFbm(sp * 2.35 + vec2(3.7, -2.1), octs, -drift * 0.45);
+    float macroCloud = fbm(sp * 1.15, octs, drift * 0.85);
+    float cauliflower = billowFbm(sp * 2.35 + vec2(3.7, -2.1) + drift * 0.28, octs, -drift * 1.05);
 
     // Distance profile rises from cavity (d > 0) into thick molecular cliff (d < 0),
     // then dissolves organically into pitch-black outer space (d < -0.45).
-    float edgeWarp = (macroCloud - 0.5) * 0.44 + (cauliflower - 0.48) * 0.18;
-    float front = smoothstep(0.24, -0.14, d + sculpted + edgeWarp);
+    float edgeWarp = (macroCloud - 0.5) * 0.44 + (cauliflower - 0.48) * 0.21 + billowBreath;
+    float front = (1.0 - smoothstep(-0.14, 0.24, d + sculpted + edgeWarp));
     float back = smoothstep(-0.66, -0.10, d + (macroCloud - 0.5) * 0.34);
     float env = front * back;
 
-    // Detached foreground Bok-globule overhang floating near the glowing lagoon for 3D depth.
-    float globuleDist = length(vec2((along - 0.06) * 1.0, (d - 0.085) * 1.55));
-    float globule = exp(-globuleDist * globuleDist * 95.0) * smoothstep(0.42, 0.80, cauliflower) * 0.72;
-
     // Blend macro cloud masses with high-frequency porous cauliflower edges so cliffs feather naturally.
     float tex = mix(macroCloud, cauliflower, 0.58);
-    float raw = max(env * (0.46 + 1.08 * tex), globule);
+    float raw = env * (0.46 + 1.08 * tex);
     return smoothstep(0.18, 0.88, raw);
   }
 
@@ -194,43 +240,15 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
   }
 
-  // Subtle Observatory solar-system overlays (gated off inside Nebula Lab).
-  vec3 observatoryOverlays(vec2 uv, vec3 baseLight) {
-    vec3 col = baseLight;
-    float mask = 1.0 - uStandalone;
-    if (mask <= 0.001) return col;
-
-    // Earth sunrise limb flare.
-    vec2 disc = (uv - sunrise.xy) * vec2(aspect, 1.0);
-    float r = length(disc);
-    float glint = exp(-abs(disc.y) * 900.0 - abs(disc.x) * 17.0);
-    col += sunrise.z * (
-      vec3(1.0, 0.56, 0.21) * (0.85 * exp(-r * 34.0) + 0.52 * glint)
-      + vec3(1.0, 0.89, 0.67) * 1.6 * exp(-r * 150.0)
-    );
-
-    // Distant spiral galaxy anchored in upper-left deep space.
-    vec2 q = (uv - vec2(0.33 - pan * 0.045, 0.854) - cursor * 0.003) * vec2(aspect, 1.0);
-    if (length(q) < 0.065) {
-      q = mat2(0.88, -0.48, 0.48, 0.88) * q;
-      q.y *= 3.1;
-      float dist = length(q) * 20.0;
-      float phase = atan(q.y, q.x + 0.00001) * 2.0 - log(0.1 + dist) * 8.0 - clock * 0.054;
-      float arms = pow(0.5 + 0.5 * cos(phase + 0.27 * sin(q.x * 900.0)), 3.0);
-      col += mask * (
-        vec3(0.43, 0.47, 0.86) * (0.17 + 0.45 * arms) * exp(-dist * 2.6)
-        + vec3(1.0, 0.73, 0.56) * 0.85 * exp(-dist * 9.0)
-      ) * (1.0 - smoothstep(0.7, 1.25, dist));
-    }
-    return col;
-  }
+  ${OBSERVATORY_OVERLAYS}
 
   void main() {
     float det = clamp(uDetail, 0.0, 1.0);
     float turb = clamp(uTurbulence, 0.2, 2.2);
     float dustAmt = max(0.0, uDust);
     float rimAmt = max(0.0, uRim);
-    float t = clock * 0.048 * uFlowSpeed;
+    float surgeAmp = clamp(uSurgeWave, 0.0, 2.0);
+    float warp = 0.10 * clamp(surge, 0.0, 1.5);
 
     // Aspect-preserving isotropic coordinate frame (true round vortices on every screen).
     vec2 pBase = (screen - 0.5) * vec2(aspect, 1.0);
@@ -241,16 +259,18 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
     vec2 basisT = normalize(vec2(slopeX, 1.0));
     vec2 basisN = vec2(-basisT.y, basisT.x);
 
-    // Three distinct parallax depth planes responding smoothly to pan, cursor & warp surge.
-    vec2 pFar  = pBase * (0.94 - 0.032 * surge) - cursor * 0.012 + vec2(0.038 * pan, -0.015 * sin(pan * 3.14159));
-    vec2 pMid  = pBase * (1.00 - 0.062 * surge) - cursor * 0.024 + vec2(0.070 * pan, -0.027 * sin(pan * 3.14159));
-    vec2 pNear = pBase * (1.06 - 0.095 * surge) - cursor * 0.038 + vec2(0.108 * pan, -0.038 * sin(pan * 3.14159));
+    // The ridge is anchored to the sky. Only the foreground has appreciable parallax.
+    float flowT = uNebulaTime;
+    float earthW = clamp(1.0 - tint.x - tint.y - tint.z - tint.w, 0.0, 1.0);
+    vec2 pFar  = pBase * 0.94 - cursor * 0.001 + vec2(0.004 * pan, 0.0);
+    vec2 pMid  = pBase - cursor * 0.004 + vec2(0.014 * pan, 0.0);
+    vec2 pNear = pBase * (1.06 - 0.095 * warp) - cursor * 0.012 + vec2(0.032 * pan, 0.0);
 
     // Generous early-out in pure #000000 upper-left & lower-right corners.
     float coarseAlong = dot(pMid, basisT);
     float coarseAcross = dot(pMid, basisN);
-    float coarseDist = coarseAcross - canyonCenter(coarseAlong);
-    float cornerBand = smoothstep(0.76, 0.42, abs(coarseDist));
+    float coarseDist = coarseAcross - (canyonCenter(coarseAlong));
+    float cornerBand = (1.0 - smoothstep(0.42, 0.76, abs(coarseDist)));
 
     vec3 light = vec3(0.0);
     float dustAlpha = 0.0;
@@ -261,55 +281,66 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
       int octMid   = det >= 0.80 ? 7 : (det >= 0.50 ? 5 : 4);
       int octDeriv = det >= 0.75 ? 5 : (det >= 0.45 ? 4 : 3);
 
-      // Gentle in-place counter-rotating advection (zero linear treadmill scrolling!).
-      vec2 driftA = vec2(cos(t * 0.68), sin(t * 0.57)) * 0.13;
-      vec2 driftB = vec2(sin(t * 0.49), -cos(t * 0.64)) * 0.15;
-
-      // ---- Controlled 3-Stage Recursive Domain Warp (no folding/bullseye rings!) ----
+      // Fixed low-frequency domains keep the same identifiable dust pillars.
+      vec2 driftA = vec2(0.24, 0.0);
+      vec2 driftB = vec2(0.0, -0.28);
+      vec2 driftMid = vec2(0.0, 0.26);
       vec2 wp = pMid * 2.35;
       vec2 q = vec2(
-        fbm(wp + driftA, octWarp, driftA * 0.4),
-        fbm(wp + vec2(5.2, 1.3) + driftB, octWarp, -driftB * 0.4)
+        fbm(wp + driftA * 0.95, octWarp, driftA * 0.65),
+        fbm(wp + vec2(5.2, 1.3) + driftB * 0.95, octWarp, -driftB * 0.65)
       ) - 0.5;
 
-      vec2 qRot = q + 0.22 * vec2(-q.y, q.x);
+      vec2 qRot = q + 0.26 * vec2(-q.y, q.x);
       vec2 r = vec2(
-        fbm(wp * 1.12 + (1.15 * turb) * qRot + vec2(1.7, 9.2) - driftB * 0.6, octWarp, driftB * 0.35),
-        fbm(wp * 1.12 + (1.15 * turb) * qRot + vec2(8.3, 2.8) + driftA * 0.7, octWarp, driftA * 0.35)
+        fbm(wp * 1.12 + (1.18 * turb * (1.0 + warp * 0.32)) * qRot + vec2(1.7, 9.2) - driftB * 0.85, octWarp, driftMid * 0.65),
+        fbm(wp * 1.12 + (1.18 * turb * (1.0 + warp * 0.32)) * qRot + vec2(8.3, 2.8) + driftA * 0.85, octWarp, -driftMid * 0.65)
       ) - 0.5;
 
-      vec2 rCurl = r + 0.18 * vec2(-r.y, r.x) * sin(t * 0.44 + coarseAlong * 2.4);
-      // Bounded soft warp keeps cosmic billows organic and crisp instead of glossy ribbons.
-      vec2 softWarp = q * 0.34 + rCurl * (0.42 * turb);
+      vec2 softWarp = q * 0.34 + r * (0.42 * turb);
 
-      // ---- Far Depth Plane: Rich Ionized Emission Cavity ----
+      // ---- Far Depth Plane: Rich Ionized Emission Cavity with Stellar-Wind Undercurrent ----
       float alongFar = dot(pFar, basisT);
       float acrossFar = dot(pFar, basisN);
-      float dFar = acrossFar - canyonCenter(alongFar) - (softWarp.y * 0.24 + softWarp.x * 0.10);
+      float dFar = acrossFar - (canyonCenter(alongFar)) - (softWarp.y * 0.24 + softWarp.x * 0.10);
 
+      // Distant diffuse gas barely shifts. The ionised skin moves along the ridge.
+      vec2 farFlow = basisT * (flowT * 0.002);
       vec2 farCoord = pFar * 3.15 + softWarp * 0.72;
-      float farBillow = fbm(farCoord, octMid, driftA * 0.45);
-      float farPuff = billowFbm(farCoord * 1.65 - vec2(4.1, 2.9), octHero, -driftB * 0.5);
-      float farShock = ridgedFbm(farCoord * 2.10 + vec2(2.7, -5.3), octHero, driftB * 0.4, 2.35);
+      float farBillow = fbm(farCoord - farFlow * 0.45, octMid, driftA * 0.60);
+      float farPuff = billowFbm(farCoord * 1.65 - vec2(4.1, 2.9) - farFlow * 0.85, octHero, -driftB * 0.72);
+      float farShock = ridgedFbm(farCoord * 2.10 + vec2(2.7, -5.3) - farFlow * 1.2, octHero, driftB * 0.68, 2.35);
 
       // Tight canyon spine keeps glowing core narrow & dramatic, never a wide white wash.
-      float spine = exp(-pow(dFar * 5.2, 2.0));
-      float broadHaze = exp(-pow((dFar + 0.04) * 2.25, 2.0)) * smoothstep(0.58, 0.04, abs(dFar));
+      float spine = exp(-square(dFar * 5.2));
+      float broadHaze = exp(-square((dFar + 0.04) * 2.25)) * (1.0 - smoothstep(0.04, 0.58, abs(dFar)));
 
-      // Asymmetric star-forming pockets nested along the ridge.
-      float pockA = exp(-pow((alongFar + 0.44) * 3.8, 2.0) - pow((dFar - 0.02) * 8.5, 2.0));
-      float pockB = exp(-pow((alongFar - 0.06) * 4.2, 2.0) - pow((dFar - 0.03) * 8.8, 2.0));
-      float pockC = exp(-pow((alongFar - 0.54) * 3.5, 2.0) - pow((dFar - 0.01) * 8.0, 2.0));
+      // Backlighting is steady. Changing optical depth modulates visibility.
+      float pockA = exp(-square((alongFar + 0.44) * 3.8) - square((dFar - 0.02) * 8.5));
+      float pockB = exp(-square((alongFar - 0.06) * 4.2) - square((dFar - 0.03) * 8.8));
+      float pockC = exp(-square((alongFar - 0.54) * 3.5) - square((dFar - 0.01) * 8.0));
       float hotspots = pockA * 0.78 + pockB * 1.05 + pockC * 0.72;
-
-      float cavity = spine * (0.28 + 0.78 * farPuff) * (0.58 + 0.65 * farShock)
-                   + broadHaze * 0.24 * farBillow * (0.60 + 0.50 * farPuff)
-                   + hotspots * (0.28 + 0.72 * farPuff);
-      float backMist = broadHaze * smoothstep(0.18, 0.85, farBillow) * (0.50 + 0.50 * farPuff);
 
       // ---- Mid Depth Plane: Textured Molecular Dust Pillars + Beer-Lambert ----
       float alongMid = coarseAlong;
       float dMid = coarseDist;
+
+      // A short flash illuminates successive dust sheets around a localized source.
+      // Vary the source and onset while the envelope is zero between events.
+      float epoch = floor(flowT / 106.0);
+      float seed = hash21(vec2(epoch, 19.7));
+      float age = (mod(flowT, 106.0) - 23.0 - 42.0 * seed) / 15.0;
+      float source = seed < 0.5 ? -0.44 : 0.06;
+      vec2 offset = vec2(alongMid - source, dMid - 0.03);
+      float path = length(offset) + softWarp.y * 0.095;
+      float waveDist = (path - age * 0.39) / 0.068;
+      float envelope = smoothstep(0.0, 0.16, age) * (1.0 - smoothstep(0.54, 1.0, age));
+      float surgeWave = exp(-waveDist * waveDist) * envelope * surgeAmp * farPuff;
+
+      float cavity = spine * (0.28 + 0.78 * farPuff) * (0.58 + 0.65 * farShock) * (1.0 + 0.12 * surgeWave + 0.16 * warp)
+                   + broadHaze * 0.24 * farBillow * (0.60 + 0.50 * farPuff)
+                   + hotspots * (0.28 + 0.72 * farPuff);
+      float backMist = broadHaze * smoothstep(0.18, 0.85, farBillow) * (0.50 + 0.50 * farPuff);
 
       // Light direction points from the dust cliffs toward the bright ionized canyon (+N).
       vec2 corePull = basisN * 0.90 + basisT * (
@@ -319,10 +350,12 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
       );
       vec2 lightDir = normalize(corePull);
 
-      float dust = dustDensity(pMid, softWarp, basisT, basisN, turb, driftA, octHero);
+      float billowPhase = flowT * 0.045;
+      float billowAmp = 0.006;
+      float dust = dustDensity(pMid, softWarp, basisT, basisN, turb, driftMid, billowPhase, billowAmp, octHero);
       // One crisp near-edge offset + one wider subsurface scattering offset (fast, zero halo bloat).
-      float dustNear = dustDensity(pMid + lightDir * 0.014, softWarp, basisT, basisN, turb, driftA, octDeriv);
-      float dustWide = dustDensity(pMid + lightDir * 0.052, softWarp, basisT, basisN, turb, driftA, max(2, octDeriv - 1));
+      float dustNear = dustDensity(pMid + lightDir * 0.014, softWarp, basisT, basisN, turb, driftMid, billowPhase, billowAmp, octDeriv);
+      float dustWide = dustDensity(pMid + lightDir * 0.052, softWarp, basisT, basisN, turb, driftMid, billowPhase, billowAmp, max(2, octDeriv - 1));
 
       // Beer-Lambert optical absorption eclipses bright cavity behind dense dust cliffs.
       float opticalDepth = dust * (2.0 + 2.5 * dustAmt);
@@ -335,14 +368,18 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
 
       // High-frequency dust grain texture inside BOTH the sunlit rims AND shadowed cliff face!
       vec2 grainUv = pMid * 8.5 + softWarp * 1.2;
-      float cliffTex = billowFbm(grainUv, octMid, driftB * 0.4);
-      float fineCrest = ridgedFbm(grainUv * 1.35 - vec2(1.9, 4.7), octMid, -driftA * 0.5, 2.5);
+      grainUv -= (basisT + 0.32 * basisN) * (flowT * 0.009);
+      float cliffTex = billowFbm(grainUv, octMid, driftB * 0.78);
+      float fineCrest = ridgedFbm(grainUv * 1.35 - vec2(1.9, 4.7), octMid, -driftMid * 0.85, 2.5);
 
+      float rimWaveGain = (1.0 + 0.32 * surgeWave) * (1.0 + warp * 0.45);
+      float sssWaveGain = (1.0 + 0.26 * surgeWave) * (1.0 + warp * 0.25);
       float rimLightMask = (0.34 + 0.85 * spine + 0.82 * hotspots + 0.25 * broadHaze)
                          * smoothstep(-0.46, 0.08, dMid + (farBillow - 0.5) * 0.16);
       float rimCrisp = pow(clamp(sharpSlope * 4.2, 0.0, 1.0), 1.45) * crestGate;
       float rimSss = pow(clamp(wideSlope * 1.65, 0.0, 1.0), 1.25) * smoothstep(0.10, 0.72, dust);
-      float rim = (rimCrisp * (0.85 + 0.95 * fineCrest) + rimSss * 0.42 * (0.45 + 0.65 * cliffTex))
+      float rim = (rimCrisp * (0.85 + 0.95 * fineCrest) * rimWaveGain
+                 + rimSss * 0.42 * (0.45 + 0.65 * cliffTex) * sssWaveGain)
                 * rimLightMask * rimAmt;
 
       // Terraced fractal ridges catching faint secondary bounce down inside the dark cliff wall!
@@ -350,16 +387,34 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
                     * smoothstep(0.28, 0.95, dust) * (0.42 + 0.78 * fineCrest)
                     * smoothstep(-0.56, -0.02, dMid);
 
-      // ---- Near Depth Plane: Delicate Gossamer Outer Smoke Wisps ----
+      // ---- Near Depth Plane: Delicate Gossamer Outer Smoke Wisps (outward drift + cursor brush) ----
       float alongNear = dot(pNear, basisT);
-      float dNear = dot(pNear, basisN) - canyonCenter(alongNear) - softWarp.y * 0.22;
+      float dNear = dot(pNear, basisN) - (canyonCenter(alongNear)) - softWarp.y * 0.22;
       // Soft wispy ionized shells drifting gently off the outer ridge & lower flank.
-      float wispEnv = exp(-pow((dNear - 0.14) * 3.1, 2.0)) * smoothstep(-0.14, 0.06, dNear)
-                    + 0.45 * exp(-pow((dNear + 0.22) * 3.3, 2.0)) * smoothstep(-0.54, -0.14, dNear);
-      vec2 nearCoord = pNear * 3.85 + vec2(rCurl.x, -rCurl.y) * (0.85 * turb);
-      float wispFilament = ridgedFbm(nearCoord + vec2(-2.4, 6.1), octHero, -driftA * 0.6, 2.55);
-      float wispVeil = fbm(nearCoord * 0.62 + vec2(4.2, -1.7), octMid, driftB * 0.4);
-      float wisps = wispEnv * pow(wispFilament, 1.65) * smoothstep(0.22, 0.80, wispVeil) * (0.45 + 0.65 * transmittance);
+      float wispEnv = exp(-square((dNear - 0.14) * 3.1)) * smoothstep(-0.14, 0.06, dNear)
+                    + 0.45 * exp(-square((dNear + 0.22) * 3.3)) * smoothstep(-0.54, -0.14, dNear);
+
+      // Smooth dipole wake when desktop cursor brushes across foreground wisps (zero effect on mid/far planes).
+      vec2 pCursor = cursor * vec2(aspect * 0.5, 0.5) * portraitScale;
+      vec2 pCursorNear = pCursor * (1.06 - 0.095 * warp) - cursor * 0.012 + vec2(0.032 * pan, 0.0);
+      vec2 toCursor = pNear - pCursorNear;
+      float cursorDist = length(toCursor);
+      float cursorMask = exp(-(cursorDist * cursorDist) / (0.34 * 0.34));
+      float cSpeed = length(uCursorVel);
+      vec2 cVelClamped = cSpeed > 1.6 ? uCursorVel * (1.6 / cSpeed) : uCursorVel;
+      float cSpeedClamped = min(cSpeed, 1.6);
+      vec2 tangentWake = vec2(-toCursor.y, toCursor.x)
+                       * ((toCursor.x * cVelClamped.y - toCursor.y * cVelClamped.x) / max(cursorDist * cursorDist + 0.02, 0.02));
+      vec2 cursorOffset = (cVelClamped * 0.035 + tangentWake * 0.015) * cursorMask;
+      float cursorGlow = clamp(cursorMask * cSpeedClamped * 0.0625, 0.0, 0.10);
+
+      // Advect all octaves together. Dense cores stay put as wisps peel off.
+      vec2 nearFlow = (basisT + basisN * 0.38) * (flowT * 0.020);
+      vec2 nearCoord = pNear * 3.85 + vec2(r.x, -r.y) * (0.85 * turb) - cursorOffset;
+      float wispFilament = ridgedFbm(nearCoord + vec2(-2.4, 6.1) - nearFlow, octHero, vec2(0.0), 2.55);
+      float wispVeil = fbm(nearCoord * 0.62 + vec2(4.2, -1.7) - nearFlow * 0.62, octMid, driftB * 0.85);
+      float wisps = wispEnv * pow(max(wispFilament, 0.0), 1.65) * smoothstep(0.22, 0.80, wispVeil)
+                  * (0.45 + 0.65 * transmittance) * (1.0 + warp * 0.24);
 
       // Subtle embedded newborn stars strictly inside the brightest ionized cavity pockets.
       vec2 starGrid = pFar * 130.0 + vec2(7.3, -11.9);
@@ -370,7 +425,7 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
       if (sRand > 0.988) {
         vec2 j = (hash22(sId + 3.1) - 0.5) * 0.62;
         float dStar = length(sUv - j);
-        float twinkle = 0.80 + 0.20 * sin(clock * (1.0 + sRand * 1.3) + sRand * 40.0);
+        float twinkle = 0.8 + 0.2 * surgeWave;
         protoStars = exp(-dStar * dStar * 190.0) * twinkle * transmittance * smoothstep(0.22, 0.95, cavity + hotspots);
       }
 
@@ -435,10 +490,9 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
       }
 
       // Restrained cosmic indigo-violet depth inside Earth's recessed dust shelves & mist (non-neon).
-      float earthWeight = clamp(1.0 - tint.x - tint.y - tint.z - tint.w, 0.0, 1.0);
-      vec3 dustDarkCol  = mix(cDustDark,  vec3(0.036, 0.026, 0.082), 0.42 * earthWeight * smoothstep(0.10, 0.80, dust));
-      vec3 dustShelfCol = mix(cDustShelf, vec3(0.155, 0.086, 0.315), 0.56 * earthWeight * smoothstep(0.16, 0.85, cliffTex));
-      vec3 backMistCol  = mix(cMist,      vec3(0.145, 0.088, 0.320), 0.42 * earthWeight * smoothstep(0.20, 0.85, farPuff));
+      vec3 dustDarkCol  = mix(cDustDark,  vec3(0.036, 0.026, 0.082), 0.42 * earthW * smoothstep(0.10, 0.80, dust));
+      vec3 dustShelfCol = mix(cDustShelf, vec3(0.155, 0.086, 0.315), 0.56 * earthW * smoothstep(0.16, 0.85, cliffTex));
+      vec3 backMistCol  = mix(cMist,      vec3(0.145, 0.088, 0.320), 0.42 * earthW * smoothstep(0.20, 0.85, farPuff));
 
       // ---- Balanced Radiance Composition (HDR -> ACES Filmic, Zero Blown-Out White Slabs!) ----
       vec3 cavityCol = backMistCol * backMist * 0.88
@@ -457,12 +511,13 @@ export const PROCEDURAL_NEBULA_FRAGMENT = /* glsl */ `
       vec3 rimCol = mix(cRim, cHot, smoothstep(0.45, 1.25, rim));
       bodyCol += rimCol * rim * 0.72;
 
-      // Gossamer translucent cyan-teal outer smoke filaments + newborn protostars.
+      // Gossamer translucent cyan-teal outer smoke filaments + subtle cursor wake + newborn protostars.
       bodyCol += cWisp * wisps * 0.78;
+      bodyCol += mix(cWisp, cRim, 0.5) * cursorGlow * (0.30 + 0.70 * wispFilament);
       bodyCol += cHot * protoStars * 0.95;
 
       // Clean diagonal outer void fade ensures true #000000 in upper-left & lower-right corners.
-      float voidMask = cornerBand * smoothstep(0.68, 0.30, abs(dMid));
+      float voidMask = cornerBand * (1.0 - smoothstep(0.30, 0.68, abs(dMid)));
       vec3 hdr = bodyCol * voidMask * (0.98 * uExposure);
       light = acesFilm(hdr);
       dustAlpha = (1.0 - transmittance) * smoothstep(0.18, 0.72, dust) * voidMask * 0.74;

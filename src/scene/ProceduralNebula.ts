@@ -1,8 +1,6 @@
 import * as THREE from 'three';
-import {
-  PROCEDURAL_NEBULA_FRAGMENT,
-  PROCEDURAL_NEBULA_VERTEX,
-} from './shaders/proceduralNebula';
+import { NEBULA_FIELD_FRAGMENT } from './shaders/nebulaField';
+import { PROCEDURAL_NEBULA_VERTEX } from './shaders/proceduralNebula';
 
 export type NebulaWorldPresetKey = 'earth' | 'mars' | 'moon' | 'saturn' | 'uranus';
 
@@ -60,10 +58,12 @@ export const NEBULA_PRESETS: readonly NebulaWorldPreset[] = [
 
 export interface ProceduralNebulaOptions {
   standalone?: boolean;
+  fragmentShader?: string;
   turbulence?: number; // default 1.0
   dust?: number;       // default 1.0
   rim?: number;        // default 1.0
   flowSpeed?: number;  // default 1.0
+  surgeWave?: number;  // default 1.0
   exposure?: number;   // default 1.0
   detail?: number;     // 0..1 (1 = full octaves, 0.5 = lighter mobile), default 1.0
 }
@@ -92,15 +92,30 @@ export function createProceduralNebulaSky(
       uDust: { value: options.dust ?? 1.0 },
       uRim: { value: options.rim ?? 1.0 },
       uFlowSpeed: { value: options.flowSpeed ?? 1.0 },
+      uSurgeWave: { value: options.surgeWave ?? 1.0 },
       uExposure: { value: options.exposure ?? 1.0 },
       uDetail: { value: options.detail ?? 1.0 },
+      uCursorVel: { value: new THREE.Vector2() },
+      uNebulaTime: { value: 0 },
     },
     vertexShader: PROCEDURAL_NEBULA_VERTEX,
-    fragmentShader: PROCEDURAL_NEBULA_FRAGMENT,
+    fragmentShader: options.fragmentShader ?? NEBULA_FIELD_FRAGMENT,
   });
 
   const sky = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
   sky.frustumCulled = false;
   sky.renderOrder = -100;
   return sky;
+}
+
+// Integrate velocity, never rescale elapsed time when crossing between worlds.
+// The solar clock also drives the orbiter and sunrise, so leave it independent.
+export function advanceNebula(uniforms: Record<string, THREE.IUniform>, dt: number, speed = 1) {
+  const phase = uniforms.uNebulaTime;
+  if (!phase || speed === 0 || dt <= 0) return;
+  const { x: mars, y: uranus, z: moon, w: saturn } = uniforms.tint!.value as THREE.Vector4;
+  const earth = Math.max(0, 1 - mars - uranus - moon - saturn);
+  const rate = (earth + mars * 1.22 + uranus * 1.12 + moon * 0.38 + saturn * 0.84)
+    / (earth + mars + uranus + moon + saturn);
+  phase.value += Math.min(dt, 0.1) * speed * uniforms.uFlowSpeed!.value * rate;
 }

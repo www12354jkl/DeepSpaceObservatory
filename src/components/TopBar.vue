@@ -3,6 +3,14 @@ import { computed } from 'vue';
 import { useFlight } from '@/composables/useFlight';
 import { useHud } from '@/composables/useHud';
 
+defineProps<{ showNebula: boolean }>();
+const nebulaSpeed = defineModel<number>('nebulaSpeed', { required: true });
+const modes = [
+  { speed: 0, label: 'Real Time' },
+  { speed: 1, label: 'Deep Time' },
+  { speed: 5, label: 'Time Lapse' },
+];
+
 const { toggleStarMap } = useFlight();
 const { hudMode, cycleHudMode } = useHud();
 
@@ -76,6 +84,17 @@ const hudAriaLabel = computed(() => {
     </div>
 
     <div class="top-actions">
+      <label v-if="showNebula" class="nebula-mode map-trigger" title="Nebula · Observation speed">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+          <ellipse cx="12" cy="12" rx="11" ry="5" transform="rotate(-32 12 12)" />
+          <circle cx="12" cy="12" r="2" fill="currentColor" />
+          <circle cx="12" cy="12" r="8.5" stroke-dasharray="1 3" />
+        </svg>
+        <span>{{ modes.find(mode => mode.speed === nebulaSpeed)?.label }}</span>
+        <select v-model="nebulaSpeed" aria-label="Nebula observation speed" @keydown.stop>
+          <option v-for="mode in modes" :key="mode.speed" :value="mode.speed">{{ mode.label }}</option>
+        </select>
+      </label>
       <button
         type="button"
         class="hud-trigger"
@@ -374,7 +393,33 @@ kbd {
   }
 }
 
+.nebula-mode {
+  position: relative;
+  pointer-events: auto;
+}
+.nebula-mode svg { color: var(--accent, #a9d5ff); }
+.nebula-mode select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  color-scheme: dark;
+}
+.nebula-mode:focus-within { outline: 2px solid currentColor; outline-offset: 3px; }
+@media (min-width: 1041px) and (max-width: 1390px) {
+  .top-actions:has(.nebula-mode) kbd { display: none; }
+}
+@media (max-width: 1210px) {
+  .nebula-mode span { display: none; }
+  .nebula-mode.map-trigger { padding-inline: 7px; }
+}
+@media (max-width: 460px) {
+  .brand-name { white-space: normal; text-wrap: balance; }
+}
 @media (prefers-reduced-motion: reduce) {
+  .nebula-mode.map-trigger { display: none; }
   .brand-emblem,
   .hud-trigger,
   .map-trigger,
