@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from 'vue';
-import { useRoute } from 'vue-router';
+import { defineAsyncComponent, defineComponent, h, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { WORLDS, type WorldKey } from '@/config/worlds';
 import SpaceCanvas from '@/components/SpaceCanvas.vue';
 import TopBar from '@/components/TopBar.vue';
@@ -14,14 +14,13 @@ import EarthHomeView from '@/views/EarthHomeView.vue';
 import LunarSurveyView from '@/views/LunarSurveyView.vue';
 import MoonLabView from '@/views/MoonLabView.vue';
 import MarsNotesView from '@/views/MarsNotesView.vue';
-import MarsSurfaceView from '@/views/MarsSurfaceView.vue';
 import SaturnTokensView from '@/views/SaturnTokensView.vue';
 import { useFlight } from '@/composables/useFlight';
 import { useHud } from '@/composables/useHud';
 import { useOrbitalView } from '@/composables/useOrbitalView';
 import UranusAboutView from '@/views/UranusAboutView.vue';
 import { getLunarLab, isLunarLabId, type LunarLabId } from '@/data/lunarLabs';
-import type { MarsTargetId } from '@/data/marsProjects';
+import type { MarsScreenStationId, MarsStationFocusState, MarsTargetId } from '@/data/marsProjects';
 import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { MarsSurfacePhase } from '@/scene/SolarEngine';
 import type { PlotFrame } from '@/data/telemetryPlot';
@@ -29,6 +28,82 @@ import type { PlotFrame } from '@/data/telemetryPlot';
 const telemetryPlot = shallowRef<PlotFrame | null>(null);
 const SaturnDashboard = defineAsyncComponent(() => import('@/views/SaturnDashboard.vue'));
 const route = useRoute();
+const router = useRouter();
+const marsOutpostError = ref<string | null>(null);
+const marsViewError = ref<string | null>(null);
+const marsRetryNonce = ref(0);
+const marsViewKey = ref(0);
+
+const MarsSurfaceErrorCard = defineComponent({
+  name: 'MarsSurfaceErrorCard',
+  setup() {
+    return () =>
+      h('section', { class: 'mars-load-error', role: 'alert' }, [
+        h('p', { class: 'mars-load-error-eyebrow' }, 'MARS · JEZERO OUTPOST'),
+        h('h2', '前哨站终端未能加载'),
+        h('p', { class: 'mars-load-error-copy' }, marsViewError.value ?? '网络或资源暂时不可用，请重试或返回火星轨道。'),
+        h('div', { class: 'mars-load-error-actions' }, [
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'mars-load-btn is-primary',
+              onClick: retryMarsSurface,
+            },
+            '重新加载',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'mars-load-btn',
+              onClick: () => void router.push('/mars'),
+            },
+            '返回轨道',
+          ),
+        ]),
+      ]);
+  },
+});
+
+let marsSurfaceModulePromise: Promise<typeof import('@/views/MarsSurfaceView.vue')> | null = null;
+function loadMarsSurfaceView() {
+  if (!marsSurfaceModulePromise) {
+    marsSurfaceModulePromise = import('@/views/MarsSurfaceView.vue')
+      .then((mod) => {
+        marsViewError.value = null;
+        return mod;
+      })
+      .catch((err) => {
+        marsSurfaceModulePromise = null;
+        throw err;
+      });
+  }
+  return marsSurfaceModulePromise;
+}
+const MarsSurfaceView = defineAsyncComponent({
+  loader: loadMarsSurfaceView,
+  errorComponent: MarsSurfaceErrorCard,
+  delay: 180,
+  timeout: 12000,
+  onError(_error, retry, fail, attempts) {
+    if (attempts <= 2) {
+      window.setTimeout(retry, 750 * attempts);
+    } else {
+      marsViewError.value = '终端界面分包加载失败，请重试或返回火星轨道。';
+      fail();
+    }
+  },
+});
+
+function retryMarsSurface() {
+  marsOutpostError.value = null;
+  marsViewError.value = null;
+  marsSurfaceModulePromise = null;
+  marsRetryNonce.value += 1;
+  marsViewKey.value += 1;
+  void loadMarsSurfaceView().catch(() => {});
+}
 const { closeDetail } = useOrbitalView();
 const { hudMode, cycleHudMode } = useHud();
 const isHudClean = computed(() => hudMode.value === 'clean');
@@ -163,8 +238,8 @@ const surveyZoom = ref(0);
 const nebulaSpeed = ref(1);
 const proceduralSky = new URLSearchParams(window.location.search).get('nebula') !== 'texture';
 const marsTargets = ref<MarsTargetPoint[]>([]);
-const marsTerminalQuad = shallowRef<MarsTerminalQuad | null>(null);
-const marsTerminalFocus = ref(0);
+const marsScreenProjection = shallowRef<{ quad: MarsTerminalQuad; station: MarsScreenStationId; valid: boolean } | null>(null);
+const marsStationFocus = ref<MarsStationFocusState>({ station: 'terminal', progress: 0 });
 const marsHoveredStation = ref<MarsTargetId | null>(null);
 const marsPhase = ref<MarsSurfacePhase>('orbit');
 const requestMarsSurface = computed(() =>
@@ -173,6 +248,24 @@ const requestMarsSurface = computed(() =>
 );
 const showMarsSurface = computed(() => requestMarsSurface.value && marsPhase.value === 'surface');
 const showOrbitUi = computed(() => !requestMarsSurface.value && marsPhase.value === 'orbit');
+
+// Prefetch Mars surface CRT view chunk & CSS when flying toward or entering Mars (keeps Earth initial load lean).
+watch(
+  [currentWorld, requestMarsSurface],
+  ([world, surface]) => {
+    if (world === 'mars' || surface) {
+      void loadMarsSurfaceView().catch(() => {});
+    } else {
+      marsOutpostError.value = null;
+      if (marsViewError.value) {
+        marsViewError.value = null;
+        marsSurfaceModulePromise = null;
+        marsViewKey.value += 1;
+      }
+    }
+  },
+  { immediate: true },
+);
 
 watch(showMarsSurface, (visible) => {
   if (!visible) marsHoveredStation.value = null;
@@ -198,10 +291,12 @@ const plateCatalogText = computed(() => {
     @survey-zoom="surveyZoom = $event"
     :mars-surface="requestMarsSurface"
     :mars-hovered-station="marsHoveredStation"
-    :mars-terminal-focus="marsTerminalFocus"
+    :mars-station-focus="marsStationFocus"
+    :mars-retry-nonce="marsRetryNonce"
     @mars-targets="marsTargets = $event"
-    @mars-terminal-quad="marsTerminalQuad = $event"
+    @mars-screen-projection="marsScreenProjection = $event"
     @mars-phase="marsPhase = $event"
+    @mars-error="marsOutpostError = $event"
   />
   <div
     class="page-shell"
@@ -238,14 +333,25 @@ const plateCatalogText = computed(() => {
       <p v-else-if="!sceneReady && !showTelemetry" class="status-msg" role="status">Loading planetary scene…</p>
     </main>
 
+    <section v-if="requestMarsSurface && marsOutpostError" class="mars-load-error shell-fg" role="alert">
+      <p class="mars-load-error-eyebrow">MARS · JEZERO OUTPOST</p>
+      <h2>前哨站场景未能加载</h2>
+      <p class="mars-load-error-copy">{{ marsOutpostError }}</p>
+      <div class="mars-load-error-actions">
+        <button type="button" class="mars-load-btn is-primary" @click="retryMarsSurface">重新加载</button>
+        <button type="button" class="mars-load-btn" @click="router.push('/mars')">返回轨道</button>
+      </div>
+    </section>
+
     <MarsSurfaceView
-      v-if="showMarsSurface"
+      v-else-if="showMarsSurface"
+      :key="marsViewKey"
       class="shell-fg"
       :targets="marsTargets"
-      :terminal-quad="marsTerminalQuad"
+      :screen-projection="marsScreenProjection"
       :inert="isHudClean"
       @station-hover="marsHoveredStation = $event"
-      @terminal-focus="marsTerminalFocus = $event"
+      @station-focus="marsStationFocus = $event"
     />
 
     <LunarSurveyView
@@ -300,6 +406,76 @@ const plateCatalogText = computed(() => {
   min-height: 100vh;
   min-height: 100svh;
   padding: 24px var(--gutter) 22px;
+}
+
+.mars-load-error {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 8;
+  width: min(90vw, 420px);
+  padding: 22px 24px;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(255, 192, 148, 0.34);
+  border-radius: 12px;
+  background: rgba(14, 10, 13, 0.86);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 24px 56px rgba(4, 3, 8, 0.56);
+  color: #fff2ea;
+}
+
+.mars-load-error :deep(.mars-load-error-eyebrow),
+.mars-load-error-eyebrow {
+  margin: 0;
+  color: rgba(255, 198, 160, 0.78);
+  font: 11px/1.3 var(--mono);
+  letter-spacing: 0.14em;
+}
+
+.mars-load-error :deep(h2),
+.mars-load-error h2 {
+  margin: 8px 0 0;
+  font: 500 22px/1.25 var(--font-display);
+}
+
+.mars-load-error :deep(.mars-load-error-copy),
+.mars-load-error-copy {
+  margin: 10px 0 0;
+  color: rgba(244, 229, 220, 0.86);
+  font: 14px/1.6 var(--font-ui);
+}
+
+.mars-load-error :deep(.mars-load-error-actions),
+.mars-load-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.mars-load-error :deep(.mars-load-btn),
+.mars-load-btn {
+  padding: 8px 16px;
+  border: 1px solid rgba(255, 206, 178, 0.34);
+  border-radius: 6px;
+  background: rgba(255, 206, 178, 0.08);
+  color: #ffe8d8;
+  font: 500 13.5px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+
+.mars-load-error :deep(.mars-load-btn.is-primary),
+.mars-load-btn.is-primary {
+  border-color: rgba(255, 184, 120, 0.76);
+  background: rgba(255, 178, 102, 0.2);
+  color: #fff;
+}
+
+.mars-load-error :deep(.mars-load-btn:focus-visible),
+.mars-load-btn:focus-visible {
+  outline: 2px solid #ffb878;
+  outline-offset: 2px;
 }
 
 :global(:root[data-planet="uranus"]) .page-shell,

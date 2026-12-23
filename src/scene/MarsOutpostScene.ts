@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import type { MarsTargetId } from '@/data/marsProjects';
+import type { MarsScreenStationId, MarsTargetId } from '@/data/marsProjects';
+import {
+  createMarsSkyDome,
+  enhanceBasaltRockMaterial,
+  enhanceEscarpmentMaterial,
+  enhanceMarsTerrainMaterial,
+  type MarsSkyDome,
+} from './shaders/marsSurfaceShaders';
 
 interface ScreenPoint {
   x: number;
@@ -15,6 +22,31 @@ export interface MarsTerminalQuad {
   tr: ScreenPoint;
   br: ScreenPoint;
   bl: ScreenPoint;
+}
+
+export interface MarsOutpostProjection {
+  targets: MarsTargetPoint[];
+  screenQuad: MarsTerminalQuad;
+  quadStation: MarsScreenStationId;
+  quadValid: boolean;
+}
+
+interface StationScreenRig {
+  corners: Record<keyof MarsTerminalQuad, THREE.Vector3>;
+  center: THREE.Vector3;
+  screenWidth: number;
+  camOffsetX: number;
+  camOffsetY: number;
+  camDistanceMul: number;
+  minDistance: number;
+  lookOffsetX: number;
+  lookOffsetY: number;
+  lookOffsetZ: number;
+}
+
+interface StationObstacle {
+  id: MarsScreenStationId;
+  box: THREE.Box3;
 }
 
 const WIND_VEILS = [
@@ -62,15 +94,25 @@ interface SignalPulseRing {
 
 export class MarsOutpostScene {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(40, 1, 0.2, 190);
+  private readonly camera = new THREE.PerspectiveCamera(40, 1, 0.2, 220);
+  private readonly sunDir = new THREE.Vector3(-0.76, 0.245, -0.60).normalize();
+  private readonly skyDome: MarsSkyDome;
   private readonly anchors = new Map<MarsTargetId, THREE.Vector3>();
   private readonly projection = new THREE.Vector3();
-  private readonly terminalCorners: Record<keyof MarsTerminalQuad, THREE.Vector3>;
-  private readonly terminalCenter: THREE.Vector3;
+  private readonly stationScreens: Record<MarsScreenStationId, StationScreenRig>;
+  private readonly stationObstacles: StationObstacle[] = [];
   private readonly nextCamPos = new THREE.Vector3();
   private readonly nextLookAt = new THREE.Vector3();
   private readonly lastCamPos = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
   private readonly lastLookAt = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private readonly focusPosePos = new THREE.Vector3();
+  private readonly focusPoseLook = new THREE.Vector3();
+  private readonly panStartPos = new THREE.Vector3();
+  private readonly panStartLook = new THREE.Vector3();
+  private readonly panEndPos = new THREE.Vector3();
+  private readonly panEndLook = new THREE.Vector3();
+  private readonly tmpCamPos = new THREE.Vector3();
+  private readonly tmpLookAt = new THREE.Vector3();
 
   private readonly geometries = new Set<THREE.BufferGeometry>();
   private readonly materials = new Set<THREE.Material>();
@@ -90,6 +132,9 @@ export class MarsOutpostScene {
   private readonly contactAoMat: THREE.MeshBasicMaterial;
 
   private readonly dishAzimuth = new THREE.Group();
+  private readonly dishBars: THREE.Mesh[] = [];
+  private readonly dishBarMat: THREE.MeshStandardMaterial;
+  private readonly dishBarColor: THREE.Color;
   private readonly relayLights: THREE.MeshStandardMaterial[] = [];
   private readonly terminalLineMat: THREE.MeshStandardMaterial;
   private readonly terminalLineColor: THREE.Color;
@@ -128,14 +173,26 @@ export class MarsOutpostScene {
   private targetPointerY = 0;
   private smoothPointerX = 0;
   private smoothPointerY = 0;
-  private terminalFocus = 0;
+  private focusStation: MarsScreenStationId = 'terminal';
+  private focusProgress = 0;
+  private panActive = false;
+  private panElapsed = 0;
+  private panDuration = 0.45;
+  private panLift = 0;
+  private panPullback = 0;
+  private lastProjectedStation: MarsScreenStationId | null = null;
+  private projectionDirty = true;
 
   private lastFov = -1;
   private width = 0;
   private height = 0;
 
   constructor() {
-    this.scene.fog = new THREE.FogExp2('#a67465', 0.0155);
+    const fogColor = new THREE.Color('#966253');
+    this.scene.fog = new THREE.FogExp2(fogColor, 0.0148);
+    // Single source of truth for sky dome sun halo, Phobos phase, PMREM reflections, and directional sunlight shadows.
+    this.skyDome = createMarsSkyDome(this.sunDir, fogColor);
+    this.scene.add(this.skyDome.mesh);
 
     this.regolithBumpTexture = this.trackTexture(this.makeRegolithBumpTexture());
     this.regolithRoughnessTexture = this.trackTexture(this.makeRegolithRoughnessTexture());
@@ -143,30 +200,32 @@ export class MarsOutpostScene {
     this.dustVeilTexture = this.trackTexture(this.makeDustVeilTexture());
     this.glowTexture = this.trackTexture(this.makeGlowTexture());
 
-    // Martian twilight 3-point rig: cool indigo zenith + warm low sunset key + slate rim fill
-    const hemi = new THREE.HemisphereLight('#c4d2f6', '#743e32', 1.15);
+    // Martian twilight 3-point rig: cool indigo zenith + unified western sunset key + front-right sky bounce fill
+    const hemi = new THREE.HemisphereLight('#c8d4f4', '#7a4538', 1.28);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight('#ffc099', 2.65);
-    sun.position.set(-24, 9.5, 7);
-    sun.target.position.set(2.2, 0, -4.2);
+    const sunTarget = new THREE.Vector3(2.2, 0, -4.2);
+    const sun = new THREE.DirectionalLight('#ffc099', 2.55);
+    sun.position.copy(sunTarget).addScaledVector(this.sunDir, 34);
+    sun.target.position.copy(sunTarget);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -20;
-    sun.shadow.camera.right = 20;
-    sun.shadow.camera.top = 17;
-    sun.shadow.camera.bottom = -15;
-    sun.shadow.camera.near = 4;
-    sun.shadow.camera.far = 66;
+    sun.shadow.camera.left = -22;
+    sun.shadow.camera.right = 22;
+    sun.shadow.camera.top = 18;
+    sun.shadow.camera.bottom = -16;
+    sun.shadow.camera.near = 6;
+    sun.shadow.camera.far = 76;
     sun.shadow.bias = -0.00035;
     sun.shadow.normalBias = 0.028;
     sun.shadow.radius = 2.6;
     this.scene.add(sun);
     this.scene.add(sun.target);
 
-    const skyRim = new THREE.DirectionalLight('#9eb6f4', 0.62);
-    skyRim.position.set(14, 9, -18);
-    this.scene.add(skyRim);
+    // Subtle cool twilight fill from the front-right so south-facing station bays keep crisp metallic detail
+    const skyFill = new THREE.DirectionalLight('#9eb6f4', 0.88);
+    skyFill.position.set(16, 11, 18);
+    this.scene.add(skyFill);
 
     // Curated PBR aerospace & regolith materials
     this.padSurface = this.standardMaterial('#6f483e', { roughness: 0.88, metalness: 0.08 });
@@ -198,13 +257,25 @@ export class MarsOutpostScene {
     const amber = this.standardMaterial('#9c5b32', {
       roughness: 0.26,
       metalness: 0.12,
-      emissive: '#ff9c54',
+      emissive: '#ffaa58',
       emissiveIntensity: 1.32,
+    });
+    const gold = this.standardMaterial('#9c8236', {
+      roughness: 0.24,
+      metalness: 0.12,
+      emissive: '#f4d068',
+      emissiveIntensity: 1.24,
+    });
+    const mint = this.standardMaterial('#3c8f7a', {
+      roughness: 0.24,
+      metalness: 0.12,
+      emissive: '#7ee8c8',
+      emissiveIntensity: 1.26,
     });
     const cyan = this.standardMaterial('#3e8591', {
       roughness: 0.24,
       metalness: 0.12,
-      emissive: '#64e2f0',
+      emissive: '#7ee8f2',
       emissiveIntensity: 1.24,
     });
     const dishMetal = this.standardMaterial('#d2b69f', {
@@ -216,10 +287,11 @@ export class MarsOutpostScene {
     this.buildTerrain();
     const route = this.addWheelTracks();
     this.scatterBasalt(route.getSpacedPoints(90));
+    this.addOutpostCables(frame, copper);
 
-    // 1. Terminal — Project README
+    // 1. Terminal — CH-00 Field terminal (P31 mint phosphor)
     const terminal = this.place('terminal', -6.1, 5.2, 1.32);
-    this.pad(terminal, 1.44, 8, '#64e2f0');
+    this.pad(terminal, 1.44, 8, '#7ee8c8');
     this.contactAo(terminal, 1.18, 0.085, 0.46);
     this.box(terminal, frame, [1.42, 0.16, 0.98], [0, 0.16, 0]);
     this.box(terminal, titanium, [1.08, 0.88, 0.68], [0, 0.66, -0.04]);
@@ -235,6 +307,10 @@ export class MarsOutpostScene {
       new THREE.Vector3(0.45, 0.17, -0.66),
     ]);
     this.mesh(terminal, new THREE.TubeGeometry(conduitCurve, 12, 0.032, 7, false), copper, [0, 0, 0]);
+    // Compact side weather telemetry mast
+    this.mesh(terminal, new THREE.CylinderGeometry(0.016, 0.024, 1.12, 8), titanium, [-0.88, 0.64, -0.34]);
+    this.box(terminal, frame, [0.16, 0.022, 0.022], [-0.88, 1.12, -0.34]);
+    this.mesh(terminal, new THREE.SphereGeometry(0.032, 8, 6), mint, [-0.88, 1.22, -0.34], false);
 
     const consoleGroup = new THREE.Group();
     consoleGroup.position.set(0, 1.3, 0.08);
@@ -248,22 +324,23 @@ export class MarsOutpostScene {
     }
     this.box(consoleGroup, glass, [1.26, 0.46, 0.022], [0, 0.02, 0.105], false);
     // Front face of the glass in the tilted console's local coordinate system.
-    this.terminalCorners = {
+    terminal.updateMatrixWorld(true);
+    const terminalCorners: Record<keyof MarsTerminalQuad, THREE.Vector3> = {
       tl: consoleGroup.localToWorld(new THREE.Vector3(-0.63, 0.25, 0.116)),
       tr: consoleGroup.localToWorld(new THREE.Vector3(0.63, 0.25, 0.116)),
       br: consoleGroup.localToWorld(new THREE.Vector3(0.63, -0.21, 0.116)),
       bl: consoleGroup.localToWorld(new THREE.Vector3(-0.63, -0.21, 0.116)),
     };
-    this.terminalCenter = consoleGroup.localToWorld(new THREE.Vector3(0, 0.02, 0.116));
-    this.terminalLineMat = this.trackMaterial(cyan.clone());
-    this.terminalLineColor = cyan.color.clone();
+    const terminalCenter = consoleGroup.localToWorld(new THREE.Vector3(0, 0.02, 0.116));
+    this.terminalLineMat = this.trackMaterial(mint.clone());
+    this.terminalLineColor = mint.color.clone();
     this.box(consoleGroup, this.terminalLineMat, [0.64, 0.024, 0.02], [-0.18, 0.13, 0.12], false);
     this.box(consoleGroup, this.terminalLineMat, [0.46, 0.018, 0.02], [-0.27, 0.055, 0.12], false);
     this.box(consoleGroup, this.terminalLineMat, [0.54, 0.018, 0.02], [-0.23, -0.02, 0.12], false);
-    this.terminalScanMat = this.standardMaterial('#4295a2', {
+    this.terminalScanMat = this.standardMaterial('#42a68d', {
       roughness: 0.2,
       metalness: 0.1,
-      emissive: '#7cf0ff',
+      emissive: '#8cf2d5',
       emissiveIntensity: 1.5,
     });
     this.terminalScanColor = this.terminalScanMat.color.clone();
@@ -275,7 +352,7 @@ export class MarsOutpostScene {
       false,
     );
     this.box(consoleGroup, amber, [0.24, 0.024, 0.022], [0.38, -0.26, 0.109], false);
-    this.addGlowAccent(consoleGroup, [0, 0.04, 0.22], '#66e4f2', 0.24, 0.22, 1.35, 0.22, 0.03, 1.6, 0.4, 'terminal');
+    this.addGlowAccent(consoleGroup, [0, 0.04, 0.22], '#7ee8c8', 0.25, 0.22, 1.35, 0.22, 0.03, 1.6, 0.4, 'terminal');
 
     // Sliding access door, louvred heat sink and paired protective rails.
     this.box(terminal, frame, [0.84, 0.59, 0.05], [0, 0.62, 0.31]);
@@ -290,18 +367,48 @@ export class MarsOutpostScene {
       this.box(consoleGroup, titanium, [0.08, 0.095, 0.08], [side * 0.68, -0.29, 0.1]);
     }
 
-    // 2. PulseIM — Communications dish
+    // 2. PulseIM — CH-01 Communications dish (P3 warm amber phosphor)
     const dish = this.place('pulseim', -4.5, -6.8, 3.0);
-    this.pad(dish, 2.28, 24, '#ff9c54');
+    this.pad(dish, 2.28, 24, '#ffb266');
     this.contactAo(dish, 1.96, 0.085, 0.5);
     this.box(dish, frame, [2.84, 0.14, 2.0], [0, 0.15, 0.1]);
     this.box(dish, ivory, [2.74, 0.72, 1.9], [0, 0.54, 0.1]);
     this.box(dish, titanium, [2.8, 0.1, 1.96], [0, 0.93, 0.1]);
-    for (const x of [-0.79, 0, 0.79]) {
-      this.box(dish, frame, [0.54, 0.32, 0.035], [x, 0.58, 1.055]);
-      this.box(dish, glass, [0.46, 0.24, 0.028], [x, 0.58, 1.075], false);
-      this.box(dish, cyan, [0.28, 0.02, 0.018], [x - 0.05, 0.6, 1.092], false);
+
+    // Centered armored front CRT monitor housing + sloped anti-glare visor + animated amber equalizer bars
+    this.box(dish, frame, [1.34, 0.62, 0.075], [0, 0.56, 1.055]);
+    this.box(dish, titanium, [1.38, 0.052, 0.24], [0, 0.875, 1.13]);
+    for (const side of [-1, 1]) {
+      this.box(dish, titanium, [0.045, 0.52, 0.16], [side * 0.67, 0.6, 1.11]);
+      // Side recessed status / vent modules flanking the central monitor
+      this.box(dish, frame, [0.4, 0.4, 0.04], [side * 0.99, 0.56, 1.055]);
+      this.box(dish, titanium, [0.32, 0.12, 0.03], [side * 0.99, 0.67, 1.075]);
+      this.box(dish, amber, [0.12, 0.032, 0.025], [side * 0.99, 0.53, 1.08], false);
+      this.box(dish, copper, [0.28, 0.032, 0.022], [side * 0.99, 0.43, 1.075]);
     }
+    this.box(dish, glass, [1.18, 0.5, 0.032], [0, 0.56, 1.08], false);
+    this.dishBarMat = this.standardMaterial('#b36c33', {
+      roughness: 0.22,
+      metalness: 0.1,
+      emissive: '#ffb266',
+      emissiveIntensity: 1.48,
+    });
+    this.dishBarColor = this.dishBarMat.color.clone();
+    for (let i = 0; i < 7; i++) {
+      const bx = -0.36 + i * 0.12;
+      const bar = this.box(dish, this.dishBarMat, [0.068, 0.24, 0.018], [bx, 0.56, 1.104], false);
+      this.dishBars.push(bar);
+    }
+    this.addGlowAccent(dish, [0, 0.56, 1.24], '#ffb266', 0.34, 0.28, 1.52, 0.32, 0.04, 1.8, 0.7, 'pulseim');
+
+    dish.updateMatrixWorld(true);
+    const dishCorners: Record<keyof MarsTerminalQuad, THREE.Vector3> = {
+      tl: dish.localToWorld(new THREE.Vector3(-0.59, 0.81, 1.096)),
+      tr: dish.localToWorld(new THREE.Vector3(0.59, 0.81, 1.096)),
+      br: dish.localToWorld(new THREE.Vector3(0.59, 0.31, 1.096)),
+      bl: dish.localToWorld(new THREE.Vector3(-0.59, 0.31, 1.096)),
+    };
+    const dishCenter = dish.localToWorld(new THREE.Vector3(0, 0.56, 1.096));
     this.mesh(dish, new THREE.CylinderGeometry(0.24, 0.48, 1.66, 8), frame, [0, 1.74, 0]);
     this.mesh(dish, new THREE.CylinderGeometry(0.32, 0.35, 0.14, 12), copper, [0, 2.46, 0]);
 
@@ -389,9 +496,9 @@ export class MarsOutpostScene {
       this.signalRings.push({ mesh: ringMesh, material: ringMat, offset: i * 0.5 });
     }
 
-    // 3. OneGate — Signal relay (elevated anchor focusHeight = 2.05 keeps caption cleanly above amber beacon tip)
+    // 3. OneGate — CH-02 Signal relay (P3 gold phosphor; focusHeight = 2.05 keeps caption above beacon tip)
     const relay = this.place('onegate', 0.9, -2.6, 2.05);
-    this.pad(relay, 1.96, 8, '#ff9c54');
+    this.pad(relay, 1.96, 8, '#f4d068');
     this.contactAo(relay, 1.58, 0.085, 0.48);
     this.box(relay, frame, [2.16, 0.42, 1.46], [0, 0.29, 0]);
     this.box(relay, titanium, [1.82, 1.24, 1.22], [0, 1.06, 0]);
@@ -404,27 +511,36 @@ export class MarsOutpostScene {
         this.box(relay, frame, [0.16, 0.06, 0.86], [side * 0.99, 0.74 + fin * 0.22, 0]);
       }
     }
-    // Recessed dark gateway display + 3 sequentially pulsing amber bars
+    // Recessed dark gateway display + visor + 3 sequentially pulsing gold bars
     this.box(relay, frame, [1.62, 0.78, 0.06], [0, 1.08, 0.61]);
+    this.box(relay, titanium, [1.66, 0.052, 0.18], [0, 1.48, 0.67]);
     this.box(relay, glass, [1.48, 0.64, 0.04], [0, 1.08, 0.635], false);
     for (let index = 0; index < 3; index++) {
-      const light = this.standardMaterial('#8b5230', {
+      const light = this.standardMaterial('#947c32', {
         roughness: 0.22,
         metalness: 0.12,
-        emissive: '#ff9a55',
-        emissiveIntensity: 0.55,
+        emissive: '#f4d068',
+        emissiveIntensity: 0.62,
       });
       this.relayLights.push(light);
       this.box(relay, light, [0.26, 0.064, 0.044], [0.44 - index * 0.44, 1.08, 0.665], false);
     }
-    this.addGlowAccent(relay, [0, 1.08, 0.78], '#ffa65f', 0.24, 0.24, 1.15, 0.25, 0.04, 1.8, 0.3, 'onegate');
-    // Tall mast + crossbars + elevated glowing amber beacon (center y=2.68, top y=2.76)
+    this.addGlowAccent(relay, [0, 1.08, 0.78], '#f4d068', 0.26, 0.24, 1.2, 0.26, 0.04, 1.8, 0.3, 'onegate');
+    relay.updateMatrixWorld(true);
+    const relayCorners: Record<keyof MarsTerminalQuad, THREE.Vector3> = {
+      tl: relay.localToWorld(new THREE.Vector3(-0.74, 1.4, 0.655)),
+      tr: relay.localToWorld(new THREE.Vector3(0.74, 1.4, 0.655)),
+      br: relay.localToWorld(new THREE.Vector3(0.74, 0.76, 0.655)),
+      bl: relay.localToWorld(new THREE.Vector3(-0.74, 0.76, 0.655)),
+    };
+    const relayCenter = relay.localToWorld(new THREE.Vector3(0, 1.08, 0.655));
+    // Tall mast + crossbars + elevated glowing gold beacon (center y=2.68, top y=2.76)
     this.mesh(relay, new THREE.CylinderGeometry(0.12, 0.15, 0.1, 8), frame, [0.62, 1.81, -0.28]);
     this.mesh(relay, new THREE.CylinderGeometry(0.036, 0.066, 0.86, 8), ivory, [0.62, 2.25, -0.28]);
     this.box(relay, titanium, [0.38, 0.022, 0.022], [0.62, 2.34, -0.28]);
     this.box(relay, titanium, [0.24, 0.02, 0.02], [0.62, 2.5, -0.28]);
-    this.mesh(relay, new THREE.SphereGeometry(0.08, 12, 10), amber, [0.62, 2.68, -0.28], false);
-    this.addGlowAccent(relay, [0.62, 2.68, -0.28], '#ffa459', 0.54, 0.34, 0.56, 0.26, 0.08, 2.4, 2.1, 'onegate');
+    this.mesh(relay, new THREE.SphereGeometry(0.08, 12, 10), gold, [0.62, 2.68, -0.28], false);
+    this.addGlowAccent(relay, [0.62, 2.68, -0.28], '#f4d068', 0.52, 0.34, 0.56, 0.26, 0.08, 2.4, 2.1, 'onegate');
 
     // Relay mast truss and hard-mounted service rack.
     this.box(relay, frame, [0.84, 0.23, 0.68], [-0.36, 1.88, -0.08]);
@@ -497,6 +613,81 @@ export class MarsOutpostScene {
     for (const x of [-1.29, 0.46, 1.28]) {
       this.box(lab, titanium, [0.085, 1.55, 0.085], [x, 0.98, 0.68]);
     }
+    lab.updateMatrixWorld(true);
+    const labCorners: Record<keyof MarsTerminalQuad, THREE.Vector3> = {
+      tl: lab.localToWorld(new THREE.Vector3(-1.08, 1.41, 0.695)),
+      tr: lab.localToWorld(new THREE.Vector3(0.4, 1.41, 0.695)),
+      br: lab.localToWorld(new THREE.Vector3(0.4, 0.71, 0.695)),
+      bl: lab.localToWorld(new THREE.Vector3(-1.08, 0.71, 0.695)),
+    };
+    const labCenter = lab.localToWorld(new THREE.Vector3(-0.34, 1.06, 0.695));
+
+    // Per-station screen corners + tailored heroic close-up framing (leaves hardware iconic behind the frameless glass)
+    this.stationScreens = {
+      terminal: {
+        corners: terminalCorners,
+        center: terminalCenter,
+        screenWidth: 1.26,
+        camOffsetX: 0.14,
+        camOffsetY: 0.62,
+        camDistanceMul: 1.05,
+        minDistance: 4.8,
+        lookOffsetX: 0,
+        lookOffsetY: 0.28,
+        lookOffsetZ: 0,
+      },
+      pulseim: {
+        corners: dishCorners,
+        center: dishCenter,
+        screenWidth: 1.18,
+        camOffsetX: 1.05,
+        camOffsetY: 1.18,
+        camDistanceMul: 1.16,
+        minDistance: 5.5,
+        lookOffsetX: -0.18,
+        lookOffsetY: 1.12,
+        lookOffsetZ: -0.35,
+      },
+      onegate: {
+        corners: relayCorners,
+        center: relayCenter,
+        screenWidth: 1.48,
+        camOffsetX: -0.68,
+        camOffsetY: 0.64,
+        camDistanceMul: 1.08,
+        minDistance: 5.2,
+        lookOffsetX: 0.12,
+        lookOffsetY: 0.56,
+        lookOffsetZ: -0.12,
+      },
+      complianceagent: {
+        corners: labCorners,
+        center: labCenter,
+        screenWidth: 1.48,
+        camOffsetX: -0.52,
+        camOffsetY: 0.62,
+        camDistanceMul: 1.08,
+        minDistance: 5.2,
+        lookOffsetX: 0.34,
+        lookOffsetY: 0.52,
+        lookOffsetZ: -0.12,
+      },
+    };
+
+    // World-space bounding boxes (inflated for camera clearance) so cross-station camera glides never clip towers
+    const addObstacle = (id: MarsScreenStationId, group: THREE.Group, padXZ: number, padTop: number) => {
+      const box = new THREE.Box3().setFromObject(group);
+      box.min.x -= padXZ;
+      box.max.x += padXZ;
+      box.min.z -= padXZ;
+      box.max.z += padXZ;
+      box.max.y += padTop;
+      this.stationObstacles.push({ id, box });
+    };
+    addObstacle('terminal', terminal, 0.75, 0.6);
+    addObstacle('pulseim', dish, 0.9, 0.75);
+    addObstacle('onegate', relay, 1.05, 0.95);
+    addObstacle('complianceagent', lab, 0.9, 0.75);
     // Twin photovoltaic wings on a low rack west of the dish.
     const solarRack = new THREE.Group();
     solarRack.position.set(-10.6, this.heightAt(-10.6, -9.8), -9.8);
@@ -694,7 +885,101 @@ export class MarsOutpostScene {
   }
 
   setTerminalFocus(progress: number): void {
-    this.terminalFocus = progress;
+    this.setStationFocus(this.focusStation, progress);
+  }
+
+  setStationFocus(station: MarsScreenStationId, progress: number, instant = false): void {
+    const clamped = THREE.MathUtils.clamp(progress, 0, 1);
+    const stationChanged = station !== this.focusStation;
+    const prevStation = this.focusStation;
+    const prevProgress = this.focusProgress;
+
+    if (stationChanged) {
+      if (!instant && Math.max(prevProgress, clamped) > 0.05 && this.width > 0 && this.height > 0) {
+        const aspect = this.width / this.height;
+        const fov = this.computeFov(aspect);
+        this.computeStationPose(prevStation, aspect, fov, this.tmpCamPos, this.tmpLookAt);
+        if (this.panActive) {
+          this.panStartPos.copy(this.focusPosePos);
+          this.panStartLook.copy(this.focusPoseLook);
+        } else {
+          this.panStartPos.copy(this.tmpCamPos);
+          this.panStartLook.copy(this.tmpLookAt);
+        }
+        this.computeStationPose(station, aspect, fov, this.panEndPos, this.panEndLook);
+        const travelDist = this.panStartPos.distanceTo(this.panEndPos);
+        this.panDuration = THREE.MathUtils.clamp(0.42 + ((travelDist - 4.0) / 13.0) * 0.43, 0.42, 0.85);
+        this.panLift = this.computeObstacleLift(this.panStartPos, this.panEndPos, prevStation, station);
+        this.panPullback = THREE.MathUtils.clamp((travelDist - 5.5) * 0.09, 0, 0.95);
+        this.panElapsed = 0;
+        this.panActive = true;
+      } else {
+        this.panActive = false;
+      }
+      this.focusStation = station;
+      this.projectionDirty = true;
+    }
+
+    if (Math.abs(clamped - this.focusProgress) > 1e-5) {
+      this.focusProgress = clamped;
+      if (clamped <= 0.001) this.panActive = false;
+      this.projectionDirty = true;
+    }
+  }
+
+  private computeFov(aspect: number): number {
+    return Math.max(40, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(29)) / aspect)));
+  }
+
+  private computeStationPose(
+    station: MarsScreenStationId,
+    aspect: number,
+    fovDeg: number,
+    outPos: THREE.Vector3,
+    outLook: THREE.Vector3,
+  ): void {
+    const rig = this.stationScreens[station];
+    const baseDist = rig.screenWidth / (0.28 * 2 * aspect * Math.tan(THREE.MathUtils.degToRad(fovDeg / 2)));
+    const distance = Math.max(rig.minDistance, baseDist * rig.camDistanceMul);
+    outPos.set(
+      rig.center.x + rig.camOffsetX,
+      rig.center.y + rig.camOffsetY,
+      rig.center.z + distance,
+    );
+    outLook.set(
+      rig.center.x + rig.lookOffsetX,
+      rig.center.y + rig.lookOffsetY,
+      rig.center.z + rig.lookOffsetZ,
+    );
+  }
+
+  private computeObstacleLift(
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    fromId: MarsScreenStationId,
+    toId: MarsScreenStationId,
+  ): number {
+    let requiredLift = 0;
+    const sample = new THREE.Vector3();
+    for (let i = 1; i < 16; i++) {
+      const t = i / 16;
+      sample.lerpVectors(start, end, t);
+      for (const obstacle of this.stationObstacles) {
+        if (obstacle.id === fromId || obstacle.id === toId) continue;
+        if (
+          sample.x >= obstacle.box.min.x &&
+          sample.x <= obstacle.box.max.x &&
+          sample.z >= obstacle.box.min.z &&
+          sample.z <= obstacle.box.max.z &&
+          sample.y <= obstacle.box.max.y
+        ) {
+          const sinWeight = Math.max(0.25, Math.sin(Math.PI * t));
+          const needed = (obstacle.box.max.y + 0.55 - sample.y) / sinWeight;
+          if (needed > requiredLift) requiredLift = needed;
+        }
+      }
+    }
+    return THREE.MathUtils.clamp(requiredLift, 0, 3.6);
   }
 
   prepareEnvironment(renderer: THREE.WebGLRenderer): void {
@@ -714,20 +999,28 @@ export class MarsOutpostScene {
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 256, 128);
 
-      // Warm left-horizon sunset glow lobe for metallic highlights
-      const sunGlow = ctx.createRadialGradient(54, 62, 2, 54, 62, 56);
-      sunGlow.addColorStop(0, 'rgba(255, 210, 172, 0.92)');
-      sunGlow.addColorStop(0.42, 'rgba(240, 152, 114, 0.42)');
+      // Derive equirectangular pixel coordinates directly from this.sunDir (single source of truth).
+      const dirToEquirect = (dir: THREE.Vector3): [number, number] => {
+        const u = ((0.5 + Math.atan2(dir.z, dir.x) / (Math.PI * 2)) % 1 + 1) % 1;
+        const v = 0.5 - Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1)) / Math.PI;
+        return [u * skyCanvas.width, v * skyCanvas.height];
+      };
+      const [sunX, sunY] = dirToEquirect(this.sunDir);
+      const sunGlow = ctx.createRadialGradient(sunX, sunY, 2, sunX, sunY, 54);
+      sunGlow.addColorStop(0, 'rgba(218, 232, 255, 0.72)');
+      sunGlow.addColorStop(0.35, 'rgba(240, 168, 134, 0.44)');
       sunGlow.addColorStop(1, 'rgba(240, 152, 114, 0)');
       ctx.fillStyle = sunGlow;
-      ctx.fillRect(0, 0, 256, 128);
+      ctx.fillRect(0, 0, skyCanvas.width, skyCanvas.height);
 
-      // Cool indigo opposite sky fill lobe
-      const coolGlow = ctx.createRadialGradient(196, 38, 4, 196, 38, 66);
-      coolGlow.addColorStop(0, 'rgba(148, 174, 240, 0.45)');
-      coolGlow.addColorStop(1, 'rgba(148, 174, 240, 0)');
+      // Opposite twilight sky fill lobe derived from mirrored sun azimuth
+      const oppDir = new THREE.Vector3(-this.sunDir.x, Math.max(0.28, this.sunDir.y + 0.14), -this.sunDir.z).normalize();
+      const [fillX, fillY] = dirToEquirect(oppDir);
+      const coolGlow = ctx.createRadialGradient(fillX, fillY, 4, fillX, fillY, 68);
+      coolGlow.addColorStop(0, 'rgba(154, 180, 244, 0.5)');
+      coolGlow.addColorStop(1, 'rgba(154, 180, 244, 0)');
       ctx.fillStyle = coolGlow;
-      ctx.fillRect(0, 0, 256, 128);
+      ctx.fillRect(0, 0, skyCanvas.width, skyCanvas.height);
     }
 
     const skyTex = new THREE.CanvasTexture(skyCanvas);
@@ -1012,9 +1305,10 @@ export class MarsOutpostScene {
     if (this.hoveredStation !== 'pulseim') this.dishTime += step;
     this.dishAzimuth.rotation.y = 0.32 * Math.sin(this.dishTime * 0.37);
 
-    // Expanding radio signal rings when PulseIM is hovered
+    // Expanding radio signal rings when PulseIM is hovered on the surface (suppressed cleanly during CRT close-up)
     const pulseHover = this.hoverWeights.pulseim;
-    if (pulseHover > 0.01) {
+    const ringGain = pulseHover * (1 - THREE.MathUtils.smoothstep(this.focusProgress, 0.15, 0.55));
+    if (ringGain > 0.01) {
       this.signalTime += step * 0.85;
       for (const ring of this.signalRings) {
         const phase = reducedMotion ? 0.35 + ring.offset * 0.35 : (this.signalTime + ring.offset) % 1;
@@ -1023,15 +1317,24 @@ export class MarsOutpostScene {
         const scale = 0.55 + phase * 1.95;
         ring.mesh.scale.set(scale, 1, scale);
         const fade = THREE.MathUtils.smoothstep(phase, 0, 0.16) * (1 - THREE.MathUtils.smoothstep(phase, 0.48, 1));
-        ring.material.opacity = pulseHover * fade * 0.56;
+        ring.material.opacity = ringGain * fade * 0.56;
       }
     } else {
       for (const ring of this.signalRings) ring.mesh.visible = false;
     }
 
-    // Terminal subtle scan bar animation
+    // Update twilight sky cirrus clock
+    this.skyDome.uniforms.uTime.value = this.windTime;
+
+    // Subtle per-station mini-screen dimming when that station's projected glass is opened
+    const screenDim = (id: MarsScreenStationId) =>
+      this.focusStation === id && !this.panActive
+        ? 1 - 0.72 * THREE.MathUtils.smoothstep(this.focusProgress, 0.55, 1)
+        : 1;
+
+    // Terminal subtle scan bar animation (mint green)
     const terminalHover = this.hoverWeights.terminal;
-    const terminalOutput = 1 - 0.95 * THREE.MathUtils.smoothstep(this.terminalFocus, 0.55, 1);
+    const terminalOutput = screenDim('terminal');
     const scanSweep = reducedMotion ? 0 : Math.sin(this.windTime * 2.2) * 0.16;
     this.terminalScanMesh.position.x = -0.24 + scanSweep;
     this.terminalLineMat.color.copy(this.terminalLineColor).multiplyScalar(terminalOutput);
@@ -1040,23 +1343,37 @@ export class MarsOutpostScene {
     this.terminalScanMat.emissiveIntensity =
       ((reducedMotion ? 1.3 : 1.15 + 0.35 * Math.sin(this.windTime * 3.1)) + terminalHover * 0.65) * terminalOutput;
 
-    // OneGate sequentially pulsing amber bars
+    // PulseIM base monitor animated amber uplink equalizer bars
+    const dishOutput = screenDim('pulseim');
+    this.dishBarMat.color.copy(this.dishBarColor).multiplyScalar(dishOutput);
+    this.dishBarMat.emissiveIntensity = (1.36 + pulseHover * 0.65) * dishOutput;
+    for (let i = 0; i < this.dishBars.length; i++) {
+      const bar = this.dishBars[i];
+      const wave = reducedMotion
+        ? 0.45 + 0.35 * Math.sin(i * 1.15)
+        : 0.32 + 0.68 * (0.5 + 0.5 * Math.sin(this.windTime * (2.6 + i * 0.35) + i * 1.3));
+      bar.scale.y = wave;
+    }
+
+    // OneGate sequentially pulsing gold bars
     const relayHover = this.hoverWeights.onegate;
+    const relayOutput = screenDim('onegate');
     this.relayTime += step * (1 + relayHover * 1.7);
     this.relayLights.forEach((light, index) => {
       const pulse = (this.relayTime + 4.78 - index * 0.26) % 5;
       const base = reducedMotion
         ? 0.62
         : 0.5 + 0.95 * Math.max(0, 1 - Math.abs(pulse - 0.28) / 0.26);
-      light.emissiveIntensity = base + relayHover * 0.6;
+      light.emissiveIntensity = (base + relayHover * 0.6) * relayOutput;
     });
 
     // ComplianceAgent subtle analytical readout pulse
     const labHover = this.hoverWeights.complianceagent;
+    const labOutput = screenDim('complianceagent');
     this.labBeaconMat.emissiveIntensity = 1.24 + labHover * 1.3;
     this.labBars.forEach((bar, index) => {
       const wave = reducedMotion ? 0 : Math.sin(this.windTime * 1.9 - index * 1.1) * 0.18;
-      bar.emissiveIntensity = 1.12 + wave + labHover * 0.55;
+      bar.emissiveIntensity = (1.12 + wave + labHover * 0.55) * labOutput;
     });
 
     // Shuttle warm thruster idle glow brightening smoothly on hover
@@ -1070,7 +1387,8 @@ export class MarsOutpostScene {
       const pulse = reducedMotion ? 0 : Math.sin(this.windTime * accent.pulseSpeed + accent.phase) * accent.pulseAmp;
       const opacity = THREE.MathUtils.clamp(accent.baseOpacity + pulse + hover * accent.hoverBoost, 0, 0.95);
       const scale = accent.baseScale + hover * accent.hoverScale + pulse * 0.35;
-      accent.sprite.material.opacity = opacity * (accent.station === 'terminal' ? terminalOutput : 1);
+      const accentDim = accent.station === 'shuttle' ? 1 : screenDim(accent.station);
+      accent.sprite.material.opacity = opacity * accentDim;
       accent.sprite.scale.set(scale, scale, 1);
     }
 
@@ -1327,6 +1645,48 @@ export class MarsOutpostScene {
     return map;
   }
 
+  private addOutpostCables(cableMat: THREE.Material, clampMat: THREE.Material): void {
+    const runs: readonly { pts: readonly [number, number][]; radius: number; mat: THREE.Material }[] = [
+      // Terminal -> OneGate primary power/fiber trunk
+      {
+        pts: [[-5.25, 4.42], [-4.1, 3.05], [-2.55, 1.4], [-1.25, -0.35], [-0.28, -1.75]],
+        radius: 0.044,
+        mat: cableMat,
+      },
+      // OneGate -> PulseIM twin umbilical (main power + slender copper telemetry line)
+      {
+        pts: [[-0.55, -3.55], [-1.85, -4.65], [-3.1, -5.65], [-3.75, -6.2]],
+        radius: 0.046,
+        mat: cableMat,
+      },
+      {
+        pts: [[-0.38, -3.65], [-1.68, -4.78], [-2.95, -5.78], [-3.65, -6.32]],
+        radius: 0.022,
+        mat: clampMat,
+      },
+      // OneGate -> ComplianceAgent shielded data line
+      {
+        pts: [[2.25, -3.35], [3.4, -4.35], [4.55, -5.15], [5.12, -5.78]],
+        radius: 0.04,
+        mat: cableMat,
+      },
+    ];
+
+    for (const run of runs) {
+      const curve = new THREE.CatmullRomCurve3(
+        run.pts.map(([x, z]) => new THREE.Vector3(x, this.heightAt(x, z) + run.radius * 0.85, z)),
+      );
+      this.mesh(this.scene, new THREE.TubeGeometry(curve, 36, run.radius, 6, false), run.mat, [0, 0, 0], true, true);
+      // Anchor clamps along the cable run to visually ground it into Martian dust
+      for (const t of [0.28, 0.72]) {
+        const p = curve.getPointAt(t);
+        const tangent = curve.getTangentAt(t);
+        const clamp = this.box(this.scene, clampMat, [run.radius * 3.1, run.radius * 1.9, 0.14], [p.x, p.y, p.z], false, true);
+        clamp.rotation.y = Math.atan2(tangent.x, tangent.z);
+      }
+    }
+  }
+
   private buildTerrain(): void {
     const ground = new THREE.PlaneGeometry(180, 171, 144, 138).rotateX(-Math.PI / 2).translate(0, 0, -57);
     const positions = ground.getAttribute('position');
@@ -1358,11 +1718,12 @@ export class MarsOutpostScene {
       vertexColors: true,
       bumpMap: this.regolithBumpTexture,
       map: this.makeSandColor(),
-      bumpScale: 0.52,
+      bumpScale: 0.42,
       roughnessMap: this.regolithRoughnessTexture,
       roughness: 0.96,
       metalness: 0.03,
     });
+    enhanceMarsTerrainMaterial(terrainMat);
     this.mesh(this.scene, ground, terrainMat, [0, 0, 0], false, true);
 
     this.buildEscarpments();
@@ -1378,6 +1739,7 @@ export class MarsOutpostScene {
       [1, 0.06, 1.18], [0.96, -0.24, 1], [0.35, -1, 0.68],
     ] as const;
     const material = this.standardMaterial('#ffffff', { vertexColors: true, flatShading: true, roughness: 1 });
+    enhanceEscarpmentMaterial(material);
     const tint = new THREE.Color();
     for (const [layer, depth] of [88, 54, 34].entries()) {
       const geometry = new THREE.PlaneGeometry(1, 1, 420, profile.length - 1);
@@ -1410,12 +1772,77 @@ export class MarsOutpostScene {
     }
   }
 
+  private makeBasaltPrototype(kind: 'angularSlab' | 'erodedBoulder' | 'stratifiedOutcrop'): THREE.BufferGeometry {
+    const base = new THREE.IcosahedronGeometry(1, 1);
+    const pos = base.getAttribute('position');
+    const v = new THREE.Vector3();
+
+    // Deterministic wind-carving shear planes for angular Martian ventifact / basalt geometry
+    const planes = kind === 'angularSlab'
+      ? [
+          { n: new THREE.Vector3(0.08, 0.98, 0.16).normalize(), d: 0.44 },
+          { n: new THREE.Vector3(-0.12, -0.98, -0.1).normalize(), d: 0.42 },
+          { n: new THREE.Vector3(0.84, 0.36, 0.4).normalize(), d: 0.86 },
+        ]
+      : kind === 'erodedBoulder'
+      ? [
+          { n: new THREE.Vector3(0.78, 0.52, 0.34).normalize(), d: 0.72 },
+          { n: new THREE.Vector3(-0.68, 0.62, 0.39).normalize(), d: 0.74 },
+          { n: new THREE.Vector3(0.14, 0.45, -0.88).normalize(), d: 0.76 },
+          { n: new THREE.Vector3(0.0, -1.0, 0.0), d: 0.58 },
+        ]
+      : [
+          { n: new THREE.Vector3(0.0, 1.0, 0.0), d: 0.56 },
+          { n: new THREE.Vector3(0.75, 0.25, -0.61).normalize(), d: 0.82 },
+          { n: new THREE.Vector3(-0.72, 0.32, 0.61).normalize(), d: 0.84 },
+        ];
+
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      // Deterministic multi-frequency geological facet perturbation
+      const ridge =
+        Math.sin(v.x * 3.7 + v.z * 2.1) * 0.14 +
+        Math.cos(v.y * 5.2 - v.x * 2.9) * 0.1 +
+        Math.sin(v.z * 4.4 + v.y * 3.3) * 0.08;
+      v.multiplyScalar(0.92 + ridge);
+
+      if (kind === 'stratifiedOutcrop') {
+        // Horizontal sedimentary step shoulders
+        const step = Math.round(v.y * 3.2) / 3.2;
+        v.x *= 1.15 - Math.abs(v.y) * 0.22;
+        v.y = THREE.MathUtils.lerp(v.y, step, 0.32);
+      }
+
+      for (const plane of planes) {
+        const proj = v.dot(plane.n);
+        if (proj > plane.d) {
+          v.addScaledVector(plane.n, -(proj - plane.d) * 0.82);
+        }
+      }
+      pos.setXYZ(i, v.x, v.y, v.z);
+    }
+
+    const sculpted = base.toNonIndexed();
+    base.dispose();
+    sculpted.computeVertexNormals();
+    this.geometries.add(sculpted);
+    return sculpted;
+  }
+
   private scatterBasalt(roadSamples: THREE.Vector3[]): void {
-    const shape = new THREE.IcosahedronGeometry(1, 0);
-    this.geometries.add(shape);
-    const material = this.standardMaterial('#ffffff', { roughness: 1, flatShading: true });
-    const shadowRocks = new THREE.InstancedMesh(shape, material, 2600);
-    const pebbleRocks = new THREE.InstancedMesh(shape, material, 2600);
+    const prototypes = [
+      this.makeBasaltPrototype('angularSlab'),
+      this.makeBasaltPrototype('erodedBoulder'),
+      this.makeBasaltPrototype('stratifiedOutcrop'),
+    ];
+    const material = this.standardMaterial('#ffffff', { roughness: 0.96, flatShading: true });
+    enhanceBasaltRockMaterial(material);
+
+    const shadowMeshes = prototypes.map((geo) => new THREE.InstancedMesh(geo, material, 950));
+    const pebbleMeshes = prototypes.map((geo) => new THREE.InstancedMesh(geo, material, 950));
+    const shadowCounts = [0, 0, 0];
+    const pebbleCounts = [0, 0, 0];
+
     const transform = new THREE.Object3D();
     const color = new THREE.Color();
     let seed = 42;
@@ -1423,60 +1850,65 @@ export class MarsOutpostScene {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-    let shadowCount = 0;
-    let pebbleCount = 0;
-    for (let i = 0; i < 260; i++) {
+
+    for (let i = 0; i < 255; i++) {
       const cx = (random() - 0.5) * 53;
       const cz = 13 - random() * 46;
-      const radius = (0.07 + random() ** 3 * 0.63) * (cz < -16 ? 2.3 : 1);
+      const radius = (0.075 + random() ** 3 * 0.65) * (cz < -16 ? 2.25 : 1);
       for (let j = 0; j < 10; j++) {
-        const size = j === 0 ? radius : 0.018 + random() ** 2 * radius * 0.33;
+        const size = j === 0 ? radius : 0.02 + random() ** 2 * radius * 0.34;
         const x = cx + (random() - 0.5) * (j ? 3.8 : 0);
         const z = cz + (random() - 0.5) * (j ? 2.1 : 0);
-        if (STATION_FOOTPRINTS.some(s => Math.hypot(x - s.x, z - s.z) < s.clearance + size)) continue;
-        if (roadSamples.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 < (size + 0.74) ** 2)) continue;
-        transform.position.set(x, this.heightAt(x, z) - size * 0.09, z);
-        transform.rotation.set(random() * 0.45, random() * Math.PI, random() * 0.43);
-        transform.scale.set(size * 1.25, size * (0.35 + random() * 0.52), size * 0.86);
+        if (STATION_FOOTPRINTS.some((s) => Math.hypot(x - s.x, z - s.z) < s.clearance + size)) continue;
+        if (roadSamples.some((p) => (x - p.x) ** 2 + (z - p.z) ** 2 < (size + 0.74) ** 2)) continue;
+        const kindIndex = Math.floor(random() * 3);
+        const yScale = kindIndex === 0 ? 0.38 + random() * 0.32 : kindIndex === 1 ? 0.5 + random() * 0.46 : 0.44 + random() * 0.42;
+        transform.position.set(x, this.heightAt(x, z) - size * 0.1, z);
+        transform.rotation.set(random() * 0.38, random() * Math.PI * 2, random() * 0.36);
+        transform.scale.set(size * (1.1 + random() * 0.32), size * yScale, size * (0.82 + random() * 0.28));
         transform.updateMatrix();
-        color.set('#885043').multiplyScalar(0.26 + random() * 0.99);
-        if (size >= 0.16 && z > -24) {
-          shadowRocks.setMatrixAt(shadowCount, transform.matrix);
-          shadowRocks.setColorAt(shadowCount++, color);
-        } else {
-          pebbleRocks.setMatrixAt(pebbleCount, transform.matrix);
-          pebbleRocks.setColorAt(pebbleCount++, color);
+        color.set('#8f5445').multiplyScalar(0.32 + random() * 0.88);
+        if (size >= 0.15 && z > -24 && shadowCounts[kindIndex] < 950) {
+          shadowMeshes[kindIndex].setMatrixAt(shadowCounts[kindIndex], transform.matrix);
+          shadowMeshes[kindIndex].setColorAt(shadowCounts[kindIndex]++, color);
+        } else if (pebbleCounts[kindIndex] < 950) {
+          pebbleMeshes[kindIndex].setMatrixAt(pebbleCounts[kindIndex], transform.matrix);
+          pebbleMeshes[kindIndex].setColorAt(pebbleCounts[kindIndex]++, color);
         }
       }
     }
-    shadowRocks.count = shadowCount;
-    shadowRocks.castShadow = true;
-    shadowRocks.receiveShadow = true;
-    shadowRocks.instanceMatrix.needsUpdate = true;
-    if (shadowRocks.instanceColor) shadowRocks.instanceColor.needsUpdate = true;
 
-    pebbleRocks.count = pebbleCount;
-    pebbleRocks.castShadow = false;
-    pebbleRocks.receiveShadow = true;
-    pebbleRocks.instanceMatrix.needsUpdate = true;
-    if (pebbleRocks.instanceColor) pebbleRocks.instanceColor.needsUpdate = true;
+    for (let k = 0; k < 3; k++) {
+      const sMesh = shadowMeshes[k];
+      sMesh.count = shadowCounts[k];
+      sMesh.castShadow = true;
+      sMesh.receiveShadow = true;
+      sMesh.instanceMatrix.needsUpdate = true;
+      if (sMesh.instanceColor) sMesh.instanceColor.needsUpdate = true;
+      if (sMesh.count > 0) this.scene.add(sMesh);
+      else sMesh.dispose();
 
-    if (shadowCount > 0) this.scene.add(shadowRocks);
-    else shadowRocks.dispose();
-    if (pebbleCount > 0) this.scene.add(pebbleRocks);
-    else pebbleRocks.dispose();
+      const pMesh = pebbleMeshes[k];
+      pMesh.count = pebbleCounts[k];
+      pMesh.castShadow = false;
+      pMesh.receiveShadow = true;
+      pMesh.instanceMatrix.needsUpdate = true;
+      if (pMesh.instanceColor) pMesh.instanceColor.needsUpdate = true;
+      if (pMesh.count > 0) this.scene.add(pMesh);
+      else pMesh.dispose();
+    }
   }
 
-  render(renderer: THREE.WebGLRenderer, descent: number, dt: number, reducedMotion: boolean):
-    { targets: MarsTargetPoint[]; terminalQuad: MarsTerminalQuad } | undefined {
+  render(renderer: THREE.WebGLRenderer, descent: number, dt: number, reducedMotion: boolean): MarsOutpostProjection | undefined {
     const width = renderer.domElement.clientWidth;
     const height = renderer.domElement.clientHeight;
     if (!width || !height) return;
 
-    // Smooth camera parallax (subtle ±0.44 X, ±0.16 Y while landed; zero under reducedMotion)
+    // Smooth camera parallax (dampened gently while zoomed into a station, zero under reducedMotion)
     const landedWeight = descent > 0.01 ? descent : 0;
-    const desiredPtrX = reducedMotion ? 0 : -this.targetPointerX * 0.88 * landedWeight;
-    const desiredPtrY = reducedMotion ? 0 : this.targetPointerY * 0.32 * landedWeight;
+    const parallaxGain = THREE.MathUtils.lerp(1, 0.35, this.focusProgress);
+    const desiredPtrX = reducedMotion ? 0 : -this.targetPointerX * 0.88 * landedWeight * parallaxGain;
+    const desiredPtrY = reducedMotion ? 0 : this.targetPointerY * 0.32 * landedWeight * parallaxGain;
 
     if (reducedMotion || dt <= 0) {
       this.smoothPointerX = desiredPtrX;
@@ -1490,22 +1922,49 @@ export class MarsOutpostScene {
     }
 
     const aspect = width / height;
-    const nextFov = Math.max(40, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(29)) / aspect)));
+    const nextFov = this.computeFov(aspect);
     const lift = 1 - descent;
-    const focus = reducedMotion || width <= 920 ? 0 : this.terminalFocus;
-    const terminal = this.terminalCenter;
-    const distance = Math.max(4.7, 1.26 / (0.28 * 2 * aspect * Math.tan(THREE.MathUtils.degToRad(nextFov / 2))));
-    const lerp = THREE.MathUtils.lerp;
+    const focus = reducedMotion || width <= 920 ? 0 : this.focusProgress;
 
+    // Compute active station close-up pose (with smooth obstacle-avoiding cross-station glide when switching channels)
+    this.computeStationPose(this.focusStation, aspect, nextFov, this.tmpCamPos, this.tmpLookAt);
+    if (this.panActive) {
+      if (reducedMotion || focus <= 0.001) {
+        this.panActive = false;
+        this.focusPosePos.copy(this.tmpCamPos);
+        this.focusPoseLook.copy(this.tmpLookAt);
+      } else {
+        // Keep destination synced if viewport aspect changed mid-pan
+        this.panEndPos.copy(this.tmpCamPos);
+        this.panEndLook.copy(this.tmpLookAt);
+        this.panElapsed = Math.min(this.panDuration, this.panElapsed + Math.max(0, dt));
+        const u = this.panDuration > 0 ? this.panElapsed / this.panDuration : 1;
+        const e = u * u * (3 - 2 * u);
+        const arc = Math.sin(Math.PI * u);
+        this.focusPosePos.lerpVectors(this.panStartPos, this.panEndPos, e);
+        this.focusPosePos.y += arc * this.panLift;
+        this.focusPosePos.z += arc * this.panPullback;
+        this.focusPoseLook.lerpVectors(this.panStartLook, this.panEndLook, e);
+        if (u >= 1) {
+          this.panActive = false;
+          this.projectionDirty = true;
+        }
+      }
+    } else {
+      this.focusPosePos.copy(this.tmpCamPos);
+      this.focusPoseLook.copy(this.tmpLookAt);
+    }
+
+    const lerp = THREE.MathUtils.lerp;
     this.nextCamPos.set(
-      lerp(0, terminal.x, focus) + this.smoothPointerX,
-      lerp(4.23 + lift * 7.6, terminal.y + 0.5, focus) + this.smoothPointerY,
-      lerp(19 + lift * 7, terminal.z + distance, focus),
+      lerp(0, this.focusPosePos.x, focus) + this.smoothPointerX,
+      lerp(4.23 + lift * 7.6, this.focusPosePos.y, focus) + this.smoothPointerY,
+      lerp(19 + lift * 7, this.focusPosePos.z, focus),
     );
     this.nextLookAt.set(
-      lerp(0, terminal.x, focus) + this.smoothPointerX * 0.22,
-      lerp(1.48, terminal.y - 0.09, focus) + this.smoothPointerY * 0.18,
-      lerp(-5, terminal.z, focus),
+      lerp(0, this.focusPoseLook.x, focus) + this.smoothPointerX * 0.22,
+      lerp(1.48, this.focusPoseLook.y, focus) + this.smoothPointerY * 0.18,
+      lerp(-5, this.focusPoseLook.z, focus),
     );
 
     const cameraChanged =
@@ -1529,26 +1988,64 @@ export class MarsOutpostScene {
       this.camera.updateMatrixWorld();
     }
 
+    // Keep infinite twilight sky dome centered on active camera so horizon & Phobos track 3D look accurately
+    this.skyDome.mesh.position.copy(this.camera.position);
+
     this.updateAmbience(dt, descent, reducedMotion);
     renderer.render(this.scene, this.camera);
 
-    if (cameraChanged) {
+    const stationChanged = this.lastProjectedStation !== this.focusStation;
+    if (cameraChanged || stationChanged || this.projectionDirty) {
+      this.lastProjectedStation = this.focusStation;
+      this.projectionDirty = false;
       const rect = renderer.domElement.getBoundingClientRect();
-      const project = (point: THREE.Vector3): ScreenPoint => {
-        const { x, y } = this.projection.copy(point).project(this.camera);
-        return { x: rect.left + (x * 0.5 + 0.5) * rect.width, y: rect.top + (0.5 - y * 0.5) * rect.height };
+      const project = (point: THREE.Vector3): { x: number; y: number; inFrustum: boolean } => {
+        const ndc = this.projection.copy(point).project(this.camera);
+        return {
+          x: rect.left + (ndc.x * 0.5 + 0.5) * rect.width,
+          y: rect.top + (0.5 - ndc.y * 0.5) * rect.height,
+          inFrustum: Number.isFinite(ndc.x) && Number.isFinite(ndc.y) && ndc.z >= -1 && ndc.z <= 1,
+        };
       };
+
+      const rig = this.stationScreens[this.focusStation];
+      const tl = project(rig.corners.tl);
+      const tr = project(rig.corners.tr);
+      const br = project(rig.corners.br);
+      const bl = project(rig.corners.bl);
+      const screenQuad: MarsTerminalQuad = {
+        tl: { x: tl.x, y: tl.y },
+        tr: { x: tr.x, y: tr.y },
+        br: { x: br.x, y: br.y },
+        bl: { x: bl.x, y: bl.y },
+      };
+
+      const allInFront = tl.inFrustum && tr.inFrustum && br.inFrustum && bl.inFrustum;
+      const area2 =
+        (tl.x * tr.y - tr.x * tl.y) +
+        (tr.x * br.y - br.x * tr.y) +
+        (br.x * bl.y - bl.x * br.y) +
+        (bl.x * tl.y - tl.x * bl.y);
+      const withinViewport = [tl, tr, br, bl].every(
+        (p) => p.x >= rect.left - rect.width * 0.45 && p.x <= rect.right + rect.width * 0.45 &&
+               p.y >= rect.top - rect.height * 0.45 && p.y <= rect.bottom + rect.height * 0.45,
+      );
+      const quadValid = !this.panActive && allInFront && withinViewport && Math.abs(area2) > 72;
+
       return {
-        targets: Array.from(this.anchors, ([id, anchor]) => ({ id, ...project(anchor) })),
-        terminalQuad: {
-          tl: project(this.terminalCorners.tl), tr: project(this.terminalCorners.tr),
-          br: project(this.terminalCorners.br), bl: project(this.terminalCorners.bl),
-        },
+        targets: Array.from(this.anchors, ([id, anchor]) => {
+          const p = project(anchor);
+          return { id, x: p.x, y: p.y };
+        }),
+        screenQuad,
+        quadStation: this.focusStation,
+        quadValid,
       };
     }
   }
 
   dispose(): void {
+    this.skyDome.dispose();
     this.scene.traverse((object) => {
       if (object instanceof THREE.InstancedMesh) object.dispose();
     });

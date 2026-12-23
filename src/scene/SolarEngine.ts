@@ -7,11 +7,11 @@ import { LunarSurvey } from './LunarSurvey';
 import { createNebulaSky, createOrbiter } from './NebulaSky';
 import { advanceNebula, createProceduralNebulaSky } from './ProceduralNebula';
 import { WORLDS, type WorldKey } from '@/config/worlds';
-import type { MarsTargetId } from '@/data/marsProjects';
+import type { MarsScreenStationId, MarsStationFocusState, MarsTargetId } from '@/data/marsProjects';
 import { LUNAR_LABS, type LunarLabId } from '@/data/lunarLabs';
 import { computeLiveLunarPhase, wrapPhase } from '@/composables/useLunarPhase';
 import type { HudBearing, HudLockedPlanet } from '@/composables/useHud';
-import { MarsOutpostScene, type MarsTargetPoint, type MarsTerminalQuad } from './MarsOutpostScene';
+import type { MarsOutpostProjection, MarsOutpostScene, MarsTargetPoint, MarsTerminalQuad } from './MarsOutpostScene';
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
   LUNA_SURFACE_FRAGMENT_SHADER,
@@ -85,8 +85,9 @@ export interface SolarEngineCallbacks {
   onSurveyZoom?: (progress: number) => void;
   onMoonBeacons?: (points: MoonBeaconPoint[]) => void;
   onMarsTargets?: (points: MarsTargetPoint[]) => void;
-  onMarsTerminalQuad?: (quad: MarsTerminalQuad) => void;
+  onMarsScreenProjection?: (projection: { quad: MarsTerminalQuad; station: MarsScreenStationId; valid: boolean }) => void;
   onMarsPhase?: (phase: MarsSurfacePhase, surfaceVisible: boolean, dust: number) => void;
+  onMarsError?: (message: string | null) => void;
 }
 
 export interface TimelinePoint { x: number; y: number }
@@ -312,15 +313,20 @@ function evalCubic(
 export class SolarEngine {
   private renderer: THREE.WebGLRenderer | null = null;
   private marsOutpost: MarsOutpostScene | null = null;
+  private marsOutpostClassPromise: Promise<typeof MarsOutpostScene> | null = null;
   private marsOutpostPreparing = false;
   private marsOutpostReady = false;
+  private marsOutpostFailed = false;
+  private marsOutpostAttempts = 0;
+  private marsOutpostRetryTimer: number | null = null;
+  private static readonly MAX_MARS_OUTPOST_ATTEMPTS = 2;
   private marsSurfaceRequested = false;
   private marsSurfaceProgress = 0;
   private marsSurfacePhase: MarsSurfacePhase = 'orbit';
   private marsHoveredStation: MarsTargetId | null = null;
   private marsPointerX = 0;
   private marsPointerY = 0;
-  private marsTerminalFocus = 0;
+  private marsFocusState: MarsStationFocusState = { station: 'terminal', progress: 0 };
   private readonly marsApproachPosition = new THREE.Vector3();
   private readonly marsApproachTarget = new THREE.Vector3();
   private scene = new THREE.Scene();
@@ -1753,23 +1759,67 @@ export class SolarEngine {
   setMarsSurface(active: boolean): void {
     if (active === this.marsSurfaceRequested) return;
     this.marsSurfaceRequested = active;
+    if (active && this.marsOutpostFailed && !this.marsOutpostReady && !this.marsOutpostPreparing) {
+      this.retryMarsOutpost();
+    } else if (!active) {
+      this.clearMarsRetryTimer();
+    }
     this.updateMarsHover(false);
     if (this.motionQuery.matches) this.render(0);
   }
 
+  private clearMarsRetryTimer(): void {
+    if (this.marsOutpostRetryTimer !== null) {
+      window.clearTimeout(this.marsOutpostRetryTimer);
+      this.marsOutpostRetryTimer = null;
+    }
+  }
+
+  private loadMarsOutpostClass(): Promise<typeof MarsOutpostScene> {
+    if (!this.marsOutpostClassPromise) {
+      this.marsOutpostClassPromise = import('./MarsOutpostScene')
+        .then((mod) => mod.MarsOutpostScene)
+        .catch((err) => {
+          this.marsOutpostClassPromise = null;
+          throw err;
+        });
+    }
+    return this.marsOutpostClassPromise;
+  }
+
+  prefetchMarsOutpost(): void {
+    if (this.disposed || this.marsOutpostReady || this.marsOutpostFailed || this.marsOutpostClassPromise) return;
+    void this.loadMarsOutpostClass().catch(() => {});
+  }
+
+  retryMarsOutpost(): void {
+    if (this.disposed || this.marsOutpostReady || this.marsOutpostPreparing) return;
+    this.clearMarsRetryTimer();
+    this.marsOutpostFailed = false;
+    this.marsOutpostAttempts = 0;
+    this.callbacks.onMarsError?.(null);
+    if (this.renderer && this.logicalWorld === 'mars') {
+      void this.prepareMarsOutpost(this.renderer);
+    }
+  }
+
   private async prepareMarsOutpost(renderer: THREE.WebGLRenderer): Promise<void> {
+    if (this.marsOutpostPreparing || this.marsOutpostReady || this.marsOutpostFailed) return;
+    this.clearMarsRetryTimer();
     this.marsOutpostPreparing = true;
+    this.marsOutpostAttempts += 1;
     const afterPaint = () => new Promise<void>((resolve) => {
       requestAnimationFrame(() => window.setTimeout(resolve, 0));
     });
 
     try {
+      const OutpostCtor = await this.loadMarsOutpostClass();
       await afterPaint();
       if (this.disposed || this.logicalWorld !== 'mars') return;
-      const outpost = new MarsOutpostScene();
+      const outpost = new OutpostCtor();
       outpost.setHoveredStation(this.marsHoveredStation);
       outpost.setPointer(this.marsPointerX, this.marsPointerY);
-      outpost.setTerminalFocus(this.marsTerminalFocus);
+      outpost.setStationFocus(this.marsFocusState.station, this.marsFocusState.progress, true);
       this.marsOutpost = outpost;
 
       await afterPaint();
@@ -1784,9 +1834,25 @@ export class SolarEngine {
       if (this.disposed || this.logicalWorld !== 'mars') return;
       outpost.warmUp(renderer, this.motionQuery.matches);
       this.marsOutpostReady = true;
+      this.marsOutpostFailed = false;
+      this.marsOutpostAttempts = 0;
+      this.callbacks.onMarsError?.(null);
     } catch (error) {
-      console.warn('Mars outpost warm-up failed:', error);
+      console.warn(`Mars outpost warm-up failed (attempt ${this.marsOutpostAttempts}/${SolarEngine.MAX_MARS_OUTPOST_ATTEMPTS}):`, error);
       this.marsOutpostReady = this.marsOutpost !== null;
+      if (!this.marsOutpostReady && !this.disposed && this.logicalWorld === 'mars') {
+        if (this.marsOutpostAttempts < SolarEngine.MAX_MARS_OUTPOST_ATTEMPTS) {
+          this.marsOutpostRetryTimer = window.setTimeout(() => {
+            this.marsOutpostRetryTimer = null;
+            if (!this.disposed && this.logicalWorld === 'mars' && !this.marsOutpostReady && !this.marsOutpostPreparing) {
+              void this.prepareMarsOutpost(renderer);
+            }
+          }, 1200);
+        } else {
+          this.marsOutpostFailed = true;
+          this.callbacks.onMarsError?.('火星前哨站 3D 场景加载失败，请重试或返回轨道。');
+        }
+      }
     } finally {
       this.marsOutpostPreparing = false;
       if (!this.disposed) {
@@ -1817,9 +1883,9 @@ export class SolarEngine {
     this.marsOutpost?.setPointer(this.marsPointerX, this.marsPointerY);
   }
 
-  setMarsTerminalFocus(progress: number): void {
-    this.marsTerminalFocus = progress;
-    this.marsOutpost?.setTerminalFocus(progress);
+  setMarsStationFocus(focus: MarsStationFocusState): void {
+    this.marsFocusState = { station: focus.station, progress: focus.progress };
+    this.marsOutpost?.setStationFocus(focus.station, focus.progress);
     if (this.motionQuery.matches && this.marsSurfaceProgress >= 0.5) this.render(0);
   }
 
@@ -1879,9 +1945,13 @@ export class SolarEngine {
     if (nextIdx === 4 && this.renderer) this.saturn?.prepare(this.renderer, this.camera);
     if (nextIdx === 1) {
       void this.ensureMarsTexture();
+      this.prefetchMarsOutpost();
     } else if (nextIdx === 0 || nextIdx === 3) {
+      this.clearMarsRetryTimer();
       void this.ensureEarth2kTextures();
       if (nextIdx === 3) void this.ensureMoonTexture();
+    } else {
+      this.clearMarsRetryTimer();
     }
     const immediate = Boolean(options.immediate || this.motionQuery.matches);
 
@@ -2101,13 +2171,24 @@ export class SolarEngine {
     if (!this.renderer || !this.ready) return;
     const flying = this.routeFrom !== this.routeTo;
     if (!flying && this.logicalWorld === 'mars') {
-      if (!this.marsOutpostReady && !this.marsOutpostPreparing) void this.prepareMarsOutpost(this.renderer);
+      if (!this.marsOutpostReady && !this.marsOutpostPreparing && !this.marsOutpostFailed && this.marsOutpostRetryTimer === null) {
+        void this.prepareMarsOutpost(this.renderer);
+      }
       if (this.marsOutpostReady && this.updateMarsSurface(dt) && this.marsOutpost) {
         const descent = smootherstep(this.marsSurfaceProgress, 0.5, 1);
-        const projection = this.marsOutpost.render(this.renderer, descent, dt, this.motionQuery.matches);
+        const projection: MarsOutpostProjection | undefined = this.marsOutpost.render(
+          this.renderer,
+          descent,
+          dt,
+          this.motionQuery.matches,
+        );
         if (projection) {
           this.callbacks.onMarsTargets?.(projection.targets);
-          this.callbacks.onMarsTerminalQuad?.(projection.terminalQuad);
+          this.callbacks.onMarsScreenProjection?.({
+            quad: projection.screenQuad,
+            station: projection.quadStation,
+            valid: projection.quadValid,
+          });
         }
         return;
       }
@@ -2977,6 +3058,7 @@ export class SolarEngine {
 
   dispose(): void {
     this.disposed = true;
+    this.clearMarsRetryTimer();
     const idleWindow = window as Window & { cancelIdleCallback?: (id: number) => void };
     if (this.earth4kIdleHandle !== null && typeof idleWindow.cancelIdleCallback === 'function') {
       idleWindow.cancelIdleCallback(this.earth4kIdleHandle);

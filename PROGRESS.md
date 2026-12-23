@@ -161,3 +161,35 @@
 
 - 新增 `src/scene/shaders/proceduralUranus.ts` 与新旧分屏对比实验室 `uranus-lab.html`（`src/uranusLab.ts`、`src/uranusLab.css`）：0 KB 行星贴图 3D 球面采样天青玉冰巨星云带、JWST 非对称乳白极冠与有机极圈、甲烷冰亮云暴与哈勃暗涡、8 道竖环精确投影及丝滑晨昏线；根据用户实机反馈移除夜侧 59° 磁轴极光斑并同步将控制项精简为 `Limb Haze`，同时参照 Codex 土星修复同步修正 `proceduralUranus.ts` 64s 双相位余弦混合符号消除 32s/64s 周期跳变。
 - 将纯代码天王星切换为全站默认（保留 `?uranus=legacy` 回退），同步更新 `src/App.vue` 土星/天王星纯代码左下角署名及 `uranus-lab.html` 跳转链接；配合 Codex `Field C` 全天域星云与顶栏 `Deep Time` 变速器完成全站 5 路由默认复验（`/uranus`、`/uranus/profile`、`/uranus?uranus=legacy`、`/`、`/saturn`），全流程 0 报错/0 着色器警告/0 贴图加载；`pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.42s，`leaks=0`，`dist/index.html`）与 `git diff --check` 全绿。
+
+### 2026-12-23 · Codex 无边框 CRT 设计定稿
+
+- 新增 [终端设计稿](MARS_OUTPOST_CRT.md)和 [PulseIM 无边框概念图](concepts/mars-terminal/04-pulseim-frameless-crt.png)，已在 PLAN.md 标注视觉优先级。保留原计划与带机壳参考图。
+- 已核对归档图片哈希和设计稿相对链接。网页尚未实施，交互与构建验收留待开发阶段。
+
+
+### 2026-12-23 · Antigravity · 火星前哨站深度升级（GLSL 暮光地貌 + 四站无边框 CRT 投影 + Zpix 按需像素字体）
+
+- **纯代码 3D 火星反色暮光天穹与风蚀地质着色器（`src/scene/shaders/marsSurfaceShaders.ts`）**：新增 0 KB 贴图 3D 天穹球（对齐夕阳方位的冷灰蓝 Mie 太阳晕、锈杏地平线、暮紫过渡至深靛天顶、缓漂冰晶卷云、稀疏微星与受光残月火卫一 Phobos，精简 `SpaceCanvas.vue` `.mars-sky` 为纯色底垫）；通过 `onBeforeCompile` 为地表注入世界空间非平铺风蚀沙纹与坡度基岩混合，为三层断崖注入盖尔陨石坑风格水平沉积岩层与裂隙，为玄武岩注入法线向上积尘着色。
+- **前哨站工业建模与四站独立避障跟镜（`src/scene/MarsOutpostScene.ts`、`src/scene/marsTerminalProjection.ts`、`src/scene/SolarEngine.ts`、`src/components/SpaceCanvas.vue`、`src/App.vue`）**：3 种程序化风蚀玄武岩原型（断层板岩、棱角风棱石、阶梯露头）替代单一二十面体；补齐站间贴地绝缘电力/光纤管缆与压扣；改造 `pulseim` 底座前脸为居中嵌入式琥珀 CRT 监视器与动态均衡条；为 `terminal / pulseim / onegate / complianceagent` 四站各自登记世界空间 `screenCorners` 与专属特写机位，输出带 `quadStation / quadValid` 的投影；展开态换台按距离自适应 `420–850ms` 并基于包围盒在中继塔上方自动抬升避障。
+- **无边框 CRT 玻璃投影、按需 `Zpix` 字体与像素示波拓扑（`public/fonts/zpix.woff2`、`src/data/marsProjects.ts`、`src/views/MarsSurfaceView.vue`、`src/components/MarsProjectTopology.vue`）**：严格按 [MARS_OUTPOST_CRT.md](MARS_OUTPOST_CRT.md) 与 [PLAN_MARS_OUTPOST.md](PLAN_MARS_OUTPOST.md) 实现无实体厚机壳的深色半透明微弧 CRT 玻璃投影、四站四色（`00` 薄荷绿总控台 / `01` 暖琥珀 / `02` 金黄 / `03` 冰青）、`Zpix`（12/24/36px）与系统无衬线（15–16px）混排、扫描线 `0.10` + 20fps 雪花 `0.02` + 换台 `120ms` 短暂干扰 + 显像管中心横线光栅展开/收束、同名四角牵引线、完整竞态防御（快切令牌、途中 `Esc`、星图打断清理、四角退化兜底）与 12 种像素图标示波拓扑。
+- **Phase 1 + Phase 2 实机与构建验收**：
+  - 地球首页 `/` 验证 `zpix.woff2` 请求数为 **0**（`dist/index.html` 维持 0.47 kB；主 JS 1,083.14 kB → 1,115.55 kB，CSS 148.46 kB → 151.81 kB，0 新增 3D 外部贴图）。
+  - EgoLite 全端实机验收覆盖 `1280×800`、`1920×1080`、`390×844` 与 `prefers-reduced-motion: reduce`：四站直达、悬停双路径 HUD、连续快切与途中 `Esc`、窗口缩放、星图跳土星无回跳、穿梭艇返回 `/mars`、手机端 4 频道完整排布无横向溢出且拓扑节点展开平滑让位、减弱动效下噪点/光栅/数据光点全静默且焦点精准归还，全程控制台与 WebGL **0 报错**。
+  - `pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.15 s）与 `git diff --check` 全部通过。
+
+### 2026-12-23 · Antigravity · 火星前哨站评审 4 项改进落地（待 Codex 联合审查）
+
+- **光照统一与副标对比度**：`src/scene/MarsOutpostScene.ts` 与 `src/scene/shaders/marsSurfaceShaders.ts` 将天穹 Mie 太阳晕、火卫一 Phobos 受光相位、主方向光/阴影与 PMREM 反射全部收拢至单一太阳方向 `(-0.76, 0.245, -0.60)`，右前补冷天光维持设备正面金属细节；`src/views/MarsSurfaceView.vue` 收敛左天际 Mie 核心亮度并在标题下叠加无直边柔和径向暗衬、提亮 `Select a station to explore.` 对比度。
+- **阅读区局部模糊玻璃**：保留 `.outpost-crt` 边缘通透（`blur(2px)`），仅在 `.crt-dossier`、`.crt-directory`、`MarsProjectTopology.vue` `.project-visual` 后方叠加羽化遮罩的局部磨砂压暗层（`5.5–6.5px` blur，无边框/无卡片边界）；修复负边距溢出与水平滚动条，`1280×800` 下 `CH-00 / 01 / 02 / 03` 全部 `overflowY: false`、`View on GitHub` 与遥测行一屏完整可见。
+- **`CH-00` 基地线框图联动与三频道特征**：`CH-00` 新增真实坐标 SVG 平面线框图 `OUTPOST SCHEMATIC`（5 装置、太阳翼、管缆、车辙），与目录条目双向悬停/聚焦联动高亮并可点击切台/返航；`CH-01` 强化双向收发波形与脉冲速度、`CH-02` 强化双轨分流波形与异步计费虚线支路、`CH-03` 强化扫描波形与默认证据链高亮（`defaultEvidenceEdges: 2`）。
+- **首屏按需拆分与飞向火星预取**：`src/scene/SolarEngine.ts` 改为动态 `import('./MarsOutpostScene')` 并暴露缓存式 `prefetchMarsOutpost()`（`flyTo('mars')` 触发），`src/App.vue` 将 `MarsSurfaceView` 改为 `defineAsyncComponent` 并在 `currentWorld === 'mars'` 时预取。实测构建首屏主 JS `1,115.55 → 1,035.17 kB`（gzip `325.17 → 298.49 kB`）、主 CSS `151.81 → 118.14 kB`（gzip `29.88 → 23.32 kB`），拆分出 `MarsOutpostScene-CfZ69hnm.js`（53.01 kB）、`MarsSurfaceView-BYqbPi4P.js`（32.01 kB）、`MarsSurfaceView-w0SKerA1.css`（38.74 kB）。
+- **验证**：`pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.19 s）、`git diff --check` 全绿；EgoLite 实测生产包（`http://127.0.0.1:4173`）地球首页 `/` `total: 16` 且火星分包与 `zpix.woff2` 请求均为 `[]`，飞抵火星轨道后 3 个火星 chunks 已预取完毕且 `zpix.woff2` 仍未请求；`glError: 0`、控制台 0 报错。已通过 Agent HUD 邀请 Codex 联合审查。
+
+### 2026-12-23 · Antigravity · 修复 Codex 复核指出的 4 项问题
+
+- **`SolarEngine.ts` 有限退避与显式失败态**：新增 `marsOutpostFailed`、`marsOutpostAttempts`（上限 2 次，间隔 `1200ms` 退避）、`marsOutpostRetryTimer` 与 `onMarsError` / `retryMarsOutpost()`；`dispose()` 与离开火星时清理重试计时器，彻底杜绝逐帧死循环请求；再次进入火星地表时允许干净重试。
+- **`App.vue` 异步终端兜底界面**：`MarsSurfaceView` 的 `defineAsyncComponent` 补充 `delay: 180`、`timeout: 12000`、`onError`（最多自动重试 2 次）及 `MarsSurfaceErrorCard`（含「重新加载」与「返回轨道」按钮），并用 `:deep()` 确保子组件按钮样式一致生效；与 `marsOutpostError` 共用克制错误浮层。
+- **消除 `+4px` 横向 `scrollWidth` 与磨砂圆角块感**：将 `MarsSurfaceView.vue` 的 `.crt-dossier::before` / `.crt-directory::before` 及 `MarsProjectTopology.vue` 的 `.project-visual::before` 均改为 `right: 0` 并提前羽化 `mask-image` 至 `transparent 90%`。
+- **PMREM 太阳位置参数化**：`MarsOutpostScene.ts` 保存 `this.sunDir` 并在 `prepareEnvironment()` 中按等距柱状投影 UV 动态计算太阳光晕与对立天光像素坐标，消除硬编码 `(42, 56)`。
+- **复核验证**：`pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.09 s）、`git diff --check` 全绿；EgoLite 在 `http://127.0.0.1:4173` 实测拦截 `MarsOutpostScene-*.js` 仅触发 `resourceHits: 2` 后停止并弹出错误卡，拦截 `MarsSurfaceView-*.js` 正确弹出错误卡（按钮样式复拍确认一致），解禁点击「重新加载」均恢复至 5 个装置；`1280×800` 下 `CH-00 / 01 / 02 / 03` `.crt-scroll` 全部 `{ dx: 0, dy: 0 }`、`glError: 0`。

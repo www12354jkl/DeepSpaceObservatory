@@ -2,39 +2,150 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import MarsProjectTopology from '@/components/MarsProjectTopology.vue';
-import { MARS_ORBIT_PATH, MARS_PROJECTS, MARS_README_PATH, MARS_SURFACE_PATH, marsProjectPath, type MarsProject, type MarsTargetId } from '@/data/marsProjects';
+import {
+  MARS_ORBIT_PATH,
+  MARS_PROJECTS,
+  MARS_README_PATH,
+  MARS_SCREEN_STATIONS,
+  MARS_SURFACE_PATH,
+  MARS_TERMINAL_OVERVIEW,
+  marsProjectPath,
+  marsStationFromHash,
+  type MarsProject,
+  type MarsScreenStationId,
+  type MarsStationFocusState,
+  type MarsTargetId,
+} from '@/data/marsProjects';
 import { useFlight } from '@/composables/useFlight';
 import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
-import { expandTerminalQuad, terminalMatrix } from '@/scene/marsTerminalProjection';
+import { expandTerminalQuad, isTerminalQuadUsable, terminalMatrix } from '@/scene/marsTerminalProjection';
 
-const props = defineProps<{ targets: MarsTargetPoint[]; terminalQuad: MarsTerminalQuad | null }>();
-const emit = defineEmits<{ stationHover: [id: MarsTargetId | null]; terminalFocus: [progress: number] }>();
+interface MarsScreenProjectionProp {
+  quad: MarsTerminalQuad;
+  station: MarsScreenStationId;
+  valid: boolean;
+}
+
+const props = defineProps<{
+  targets: MarsTargetPoint[];
+  screenProjection: MarsScreenProjectionProp | null;
+}>();
+
+const emit = defineEmits<{
+  stationHover: [id: MarsTargetId | null];
+  stationFocus: [focus: MarsStationFocusState];
+}>();
+
 const route = useRoute();
 const router = useRouter();
 const { isStarMapOpen } = useFlight();
+
 const readmeStage = ref<HTMLElement | null>(null);
-const readmeTitle = ref<HTMLElement | null>(null);
 const readmeScroll = ref<HTMLElement | null>(null);
 const projectStage = ref<HTMLElement | null>(null);
-const projectHeading = ref<HTMLElement | null>(null);
-const isReading = computed(() => route.meta.marsSurface === 'readme');
-const selectedProject = computed(() => MARS_PROJECTS.find(project => route.hash === `#${project.id}`) ?? MARS_PROJECTS[0]);
-const displayedProject = shallowRef(selectedProject.value);
-const projectRevealing = ref(false);
-const projectDirection = ref(1);
-const beamPulse = ref(0);
-let projectSweep: Animation | null = null;
+const stationHeading = ref<HTMLElement | null>(null);
 const tabRow = ref<HTMLElement | null>(null);
 const tabCursor = ref({ left: 0, width: 0 });
 let tabObserver: ResizeObserver | undefined;
+
+const isReading = computed(() => route.meta.marsSurface === 'readme');
+const targetStation = computed<MarsScreenStationId>(() => marsStationFromHash(route.hash));
+const displayedStation = ref<MarsScreenStationId>(targetStation.value);
+
+const displayedProject = computed<MarsProject | null>(() =>
+  displayedStation.value === 'terminal'
+    ? null
+    : MARS_PROJECTS.find((project) => project.id === displayedStation.value) ?? MARS_PROJECTS[0]!,
+);
+
+const activeTheme = computed(() => {
+  if (displayedProject.value) {
+    return {
+      phosphor: displayedProject.value.phosphor,
+      accent: displayedProject.value.accent,
+      glow: displayedProject.value.glow,
+      channel: displayedProject.value.channel,
+      title: displayedProject.value.name,
+      stationTag: displayedProject.value.stationTag,
+    };
+  }
+  return {
+    phosphor: MARS_TERMINAL_OVERVIEW.phosphor,
+    accent: MARS_TERMINAL_OVERVIEW.accent,
+    glow: MARS_TERMINAL_OVERVIEW.glow,
+    channel: MARS_TERMINAL_OVERVIEW.channel,
+    title: MARS_TERMINAL_OVERVIEW.name,
+    stationTag: MARS_TERMINAL_OVERVIEW.stationTag,
+  };
+});
+
 const readmePhase = ref<'closed' | 'opening' | 'open' | 'closing'>('closed');
 const readmeProgress = ref(0);
 const readmeBounds = shallowRef<DOMRectReadOnly | null>(null);
-const projectionQuery = window.matchMedia('(min-width: 921px) and (min-height: 521px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)');
+const switchGlitch = ref(false);
+const beamPulse = ref(0);
+const noiseTileUrl = ref('');
+const directoryHover = ref<MarsTargetId | null>(null);
+
+// Real outpost top-down schematic coordinates mapped to a 320x132 viewBox matching MarsOutpostScene.ts
+const SCHEMATIC_NODES: readonly {
+  id: MarsTargetId;
+  label: string;
+  to: string;
+  x: number;
+  y: number;
+  accent: string;
+}[] = [
+  { id: 'terminal', label: '00', to: MARS_README_PATH, x: 64, y: 108, accent: '#7ee8c8' },
+  { id: 'pulseim', label: '01', to: marsProjectPath('pulseim'), x: 86, y: 50, accent: '#ffb266' },
+  { id: 'onegate', label: '02', to: marsProjectPath('onegate'), x: 146, y: 74, accent: '#f4d068' },
+  { id: 'complianceagent', label: '03', to: marsProjectPath('complianceagent'), x: 204, y: 52, accent: '#7ee8f2' },
+  { id: 'shuttle', label: '↗', to: MARS_ORBIT_PATH, x: 278, y: 26, accent: '#ffdcb3' },
+];
+
+const SCHEMATIC_CABLES: readonly {
+  from: MarsTargetId;
+  to: MarsTargetId;
+  d: string;
+}[] = [
+  { from: 'terminal', to: 'onegate', d: 'M 64 108 Q 108 98 146 74' },
+  { from: 'onegate', to: 'pulseim', d: 'M 146 74 Q 112 68 86 50' },
+  { from: 'onegate', to: 'complianceagent', d: 'M 146 74 Q 178 66 204 52' },
+];
+
+function isSchematicCableActive(from: MarsTargetId, to: MarsTargetId): boolean {
+  const active = directoryHover.value;
+  return active !== null && (active === from || active === to);
+}
+
+const activeDirectoryAccent = computed(() => {
+  const id = directoryHover.value;
+  if (!id) return MARS_TERMINAL_OVERVIEW.accent;
+  return SCHEMATIC_NODES.find((node) => node.id === id)?.accent ?? MARS_TERMINAL_OVERVIEW.accent;
+});
+
+let readmeFrame = 0;
+let switchTimer = 0;
+let switchSeq = 0;
+let stageAnim: Animation | null = null;
+let unmounted = false;
+
+const projectionQuery = window.matchMedia(
+  '(min-width: 921px) and (min-height: 521px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)',
+);
 const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 const canProject = ref(projectionQuery.matches);
 const reducedMotion = ref(motionQuery.matches);
-const isProjected = computed(() => canProject.value && props.terminalQuad !== null);
+
+// Strict station-locked quad validation: never project from a stale, behind-camera, or degenerate quad.
+const activeQuad = computed<MarsTerminalQuad | null>(() => {
+  if (!canProject.value) return null;
+  const proj = props.screenProjection;
+  if (!proj || !proj.valid || proj.station !== displayedStation.value) return null;
+  return isTerminalQuadUsable(proj.quad, window.innerWidth, window.innerHeight) ? proj.quad : null;
+});
+
+const isProjected = computed(() => canProject.value && activeQuad.value !== null);
 
 function progressBetween(progress: number, start: number, end: number): number {
   return Math.min(1, Math.max(0, (progress - start) / (end - start)));
@@ -44,40 +155,103 @@ function easeInOut(progress: number): number {
   return progress ** 2 * (3 - 2 * progress);
 }
 
-// Let the camera reach the terminal before the screen lights up. The same timeline runs backward on close.
-const cameraFocus = computed(() => isProjected.value ? easeInOut(progressBetween(readmeProgress.value, 0, 0.43)) : 0);
-const screenProgress = computed(() => isProjected.value ? progressBetween(readmeProgress.value, 0.48, 1) : readmeProgress.value);
+// 1) Camera approaches target station small screen (0 -> 0.43)
+// 2) Glass lights up from horizontal center line & expands from station's 4 corners (0.48 -> 1)
+const cameraFocus = computed(() =>
+  canProject.value ? easeInOut(progressBetween(readmeProgress.value, 0, 0.43)) : 0,
+);
+const screenProgress = computed(() =>
+  canProject.value ? progressBetween(readmeProgress.value, 0.48, 1) : readmeProgress.value,
+);
 const easedScreen = computed(() => easeInOut(screenProgress.value));
+
+// Horizontal phosphor line raster open / collapse (vertical scale from center line)
+const rasterScaleY = computed(() => {
+  if (reducedMotion.value) return 1;
+  const p = screenProgress.value;
+  if (p <= 0.001) return 0.025;
+  return 0.025 + 0.975 * easeInOut(progressBetween(p, 0.02, 0.34));
+});
+
+const rasterLineOpacity = computed(() => {
+  if (reducedMotion.value) return 0;
+  const p = screenProgress.value;
+  if (p <= 0.005 || p >= 0.42) return 0;
+  return progressBetween(p, 0.005, 0.09) * (1 - progressBetween(p, 0.14, 0.42));
+});
+
+// Guide beams: clearly visible during expansion/retraction, subtle & unobtrusive during quiet reading
 const beamOpacity = computed(() => {
-  const progress = screenProgress.value;
-  const brightness = 0.24 + 0.64 * (1 - easeInOut(progressBetween(progress, 0.67, 1)));
-  return brightness * progressBetween(progress, 0, 0.12);
+  if (!activeQuad.value || switchGlitch.value) return 0;
+  const p = screenProgress.value;
+  const settle = 0.12 + 0.62 * (1 - easeInOut(progressBetween(p, 0.64, 1)));
+  return settle * progressBetween(p, 0, 0.14);
 });
+
 const projection = computed(() => {
-  const source = props.terminalQuad;
+  const source = activeQuad.value;
   const bounds = readmeBounds.value;
-  if (!isProjected.value || !source || !bounds || !bounds.width || !bounds.height) return null;
-  const quad = expandTerminalQuad(source, bounds, easedScreen.value);
-  return { source, quad, transform: terminalMatrix(quad, bounds) };
+  if (!source || !bounds || !bounds.width || !bounds.height) return null;
+  const expanded = expandTerminalQuad(source, bounds, easedScreen.value);
+  const sy = rasterScaleY.value;
+  const midL = { x: (expanded.tl.x + expanded.bl.x) * 0.5, y: (expanded.tl.y + expanded.bl.y) * 0.5 };
+  const midR = { x: (expanded.tr.x + expanded.br.x) * 0.5, y: (expanded.tr.y + expanded.br.y) * 0.5 };
+  const mixY = (mid: { x: number; y: number }, pt: { x: number; y: number }) => ({
+    x: mid.x + (pt.x - mid.x) * sy,
+    y: mid.y + (pt.y - mid.y) * sy,
+  });
+  const quad: MarsTerminalQuad = {
+    tl: mixY(midL, expanded.tl),
+    tr: mixY(midR, expanded.tr),
+    br: mixY(midR, expanded.br),
+    bl: mixY(midL, expanded.bl),
+  };
+  const transform = terminalMatrix(quad, bounds);
+  if (transform === 'none') return null;
+  return { source, quad, transform };
 });
+
 const terminalCorners = ['tl', 'tr', 'br', 'bl'] as const;
-const readmeStyle = computed(() => ({
-  '--project-accent': displayedProject.value?.accent ?? '#ffb88c',
-  '--project-scan-angle': projectDirection.value === 1 ? '90deg' : '270deg',
-  transform: projection.value?.transform ?? `scale(${0.97 + easedScreen.value * 0.03})`,
-  opacity: isProjected.value ? (projection.value ? progressBetween(screenProgress.value, 0, 0.13) : 0) : easedScreen.value,
-  '--scan-opacity': isProjected.value ? 1 - progressBetween(easedScreen.value, 0, 0.72) : 0,
-  '--scan-radius': `${105 * progressBetween(screenProgress.value, 0, 0.35)}%`,
-  '--content-opacity': readmePhase.value === 'closing' ? 0 :
-    isProjected.value ? progressBetween(screenProgress.value, 0.45, 0.83) : 1,
-}));
-let readmeFrame = 0;
-const lastTarget = ref<HTMLElement | null>(null);
+
+const readmeStyle = computed(() => {
+  const hasProj = Boolean(projection.value);
+  const transform = hasProj
+    ? projection.value!.transform
+    : `scale(${(0.97 + easedScreen.value * 0.03).toFixed(4)}) scaleY(${rasterScaleY.value.toFixed(4)})`;
+  const opacity = canProject.value
+    ? progressBetween(screenProgress.value, 0, 0.16)
+    : easedScreen.value;
+  const contentOpacity =
+    readmePhase.value === 'closing'
+      ? 0
+      : canProject.value
+        ? progressBetween(screenProgress.value, 0.44, 0.84)
+        : 1;
+
+  return {
+    '--crt-accent': activeTheme.value.accent,
+    '--crt-glow': activeTheme.value.glow,
+    '--crt-noise-url': noiseTileUrl.value ? `url("${noiseTileUrl.value}")` : 'none',
+    '--raster-line-opacity': rasterLineOpacity.value.toFixed(3),
+    '--content-opacity': contentOpacity.toFixed(3),
+    transform,
+    opacity: opacity.toFixed(3),
+  };
+});
+
+// Track per-station surface links so Esc always returns keyboard focus to the currently viewed station.
+const targetRefs = new Map<MarsTargetId, HTMLElement>();
 const hoveredStation = ref<MarsTargetId | null>(null);
 const focusedStation = ref<MarsTargetId | null>(null);
 const panelSizes = ref<Partial<Record<MarsTargetId, { w: number; h: number }>>>({});
 const panelEls = new Map<MarsTargetId, HTMLElement>();
 let panelObserver: ResizeObserver | null = null;
+
+function setTargetLinkRef(id: MarsTargetId, el: unknown) {
+  const domEl = (el as { $el?: unknown } | null)?.$el ?? el;
+  if (domEl instanceof HTMLElement) targetRefs.set(id, domEl);
+  else targetRefs.delete(id);
+}
 
 function measurePanel(id: MarsTargetId, el: HTMLElement) {
   const rect = el.getBoundingClientRect();
@@ -108,18 +282,15 @@ function tracePaths(size: { w: number; h: number }) {
   const { w, h } = size;
   const i = 0.625;
   const c = 10.3;
-  // Two equal-length chamfered paths starting at the leader tip (bottom-left) and meeting at top-right
   return {
     upper: `M ${i} ${h - i} L ${i} ${c} L ${c} ${i} L ${w - i} ${i}`,
     lower: `M ${i} ${h - i} L ${w - c} ${h - i} L ${w - i} ${h - c} L ${w - i} ${i}`,
   };
 }
 
-const projectCountLabel = String(MARS_PROJECTS.length).padStart(2, '0');
-
 const places: { id: MarsTargetId; label: string; to: string; equipment?: string }[] = [
-  { id: 'terminal', label: 'Project README', to: MARS_README_PATH },
-  ...MARS_PROJECTS.map(project => ({
+  { id: 'terminal', label: 'Project README', equipment: 'Field terminal', to: MARS_README_PATH },
+  ...MARS_PROJECTS.map((project) => ({
     id: project.id,
     label: project.name,
     equipment: project.station,
@@ -128,14 +299,19 @@ const places: { id: MarsTargetId; label: string; to: string; equipment?: string 
   { id: 'shuttle', label: 'Return to orbit', to: MARS_ORBIT_PATH },
 ];
 
-const locations = computed(() => places.map(place => ({
-  ...place,
-  point: props.targets.find(point => point.id === place.id),
-})));
+const locations = computed(() =>
+  places.map((place) => ({
+    ...place,
+    point: props.targets.find((point) => point.id === place.id),
+  })),
+);
 
 const activeStation = computed<MarsTargetId | null>(() =>
-  isReading.value ? (readmePhase.value === 'closing' ? null : selectedProject.value?.id ?? null)
-    : (hoveredStation.value ?? focusedStation.value),
+  isReading.value
+    ? readmePhase.value === 'closing'
+      ? null
+      : displayedStation.value
+    : hoveredStation.value ?? focusedStation.value,
 );
 
 function clearHover(id: MarsTargetId) {
@@ -151,11 +327,24 @@ function focusStation(id: MarsTargetId, event: FocusEvent) {
 }
 
 function splitStack(stack: string): string[] {
-  return stack.split('·').map(item => item.trim()).filter(Boolean);
+  return stack
+    .split('·')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function clearSwitchWork() {
+  switchSeq++;
+  window.clearTimeout(switchTimer);
+  switchTimer = 0;
+  stageAnim?.cancel();
+  stageAnim = null;
+  switchGlitch.value = false;
 }
 
 function returnToSurface() {
-  if (!isReading.value || readmePhase.value !== 'closing') return;
+  if (unmounted || !isReading.value || readmePhase.value !== 'closing') return;
+  if (route.meta.world !== 'mars') return;
   if (router.options.history.state.back === MARS_SURFACE_PATH) router.back();
   else void router.replace(MARS_SURFACE_PATH);
 }
@@ -165,11 +354,12 @@ function animateReadme(target: 0 | 1) {
   const opening = target === 1;
   readmePhase.value = opening ? 'opening' : 'closing';
   const from = readmeProgress.value;
-  const duration = (isProjected.value ? 680 : 180) * Math.abs(target - from);
-  const delay = !opening && isProjected.value && screenProgress.value > 0.45 ? 100 : 0;
+  const duration = (canProject.value ? 660 : 180) * Math.abs(target - from);
+  const delay = !opening && canProject.value && screenProgress.value > 0.45 ? 85 : 0;
   let start: number | undefined;
 
   function finish() {
+    if (unmounted) return;
     readmeProgress.value = target;
     if (opening) readmePhase.value = 'open';
     else if (reducedMotion.value || !duration) returnToSurface();
@@ -177,6 +367,7 @@ function animateReadme(target: 0 | 1) {
   }
 
   function step(now: number) {
+    if (unmounted) return;
     start ??= now;
     const elapsed = now - start - delay;
     if (elapsed >= duration || reducedMotion.value) {
@@ -192,7 +383,11 @@ function animateReadme(target: 0 | 1) {
 }
 
 function closeReadme() {
-  if (readmePhase.value !== 'closing') animateReadme(0);
+  if (!isReading.value || readmePhase.value === 'closing') return;
+  // Cancel any in-flight switch and lock onto the latest requested station before retracting.
+  clearSwitchWork();
+  displayedStation.value = targetStation.value;
+  animateReadme(0);
 }
 
 function syncReadmeLayout() {
@@ -202,110 +397,192 @@ function syncReadmeLayout() {
 }
 
 function handleEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape' && isReading.value && !isStarMapOpen.value &&
-      !document.querySelector('dialog.star-map[open]')) closeReadme();
+  if (
+    event.key === 'Escape' &&
+    isReading.value &&
+    !isStarMapOpen.value &&
+    !document.querySelector('dialog.star-map[open]')
+  ) {
+    event.preventDefault();
+    closeReadme();
+  }
 }
 
-watch(isReading, async (reading) => {
-  if (reading) {
-    hoveredStation.value = null;
-    focusedStation.value = null;
-    await nextTick();
-    if (!isReading.value) return;
-    syncReadmeLayout();
-    if (readmePhase.value !== 'closing') animateReadme(1);
-    return;
+// Cancel timers & animations cleanly if user jumps via Star Map while reading.
+watch(isStarMapOpen, (open) => {
+  if (open && readmePhase.value === 'closing') {
+    cancelAnimationFrame(readmeFrame);
+    clearSwitchWork();
   }
+});
 
-  cancelAnimationFrame(readmeFrame);
-  readmePhase.value = 'closed';
-  readmeProgress.value = 0;
-  readmeBounds.value = null;
-  await nextTick();
-  lastTarget.value?.focus({ preventScroll: true });
-}, { immediate: true });
+watch(
+  isReading,
+  async (reading) => {
+    if (reading) {
+      hoveredStation.value = null;
+      focusedStation.value = null;
+      clearSwitchWork();
+      displayedStation.value = targetStation.value;
+      await nextTick();
+      if (!isReading.value || unmounted) return;
+      syncReadmeLayout();
+      if (readmePhase.value !== 'closing') animateReadme(1);
+      return;
+    }
+
+    const focusBackStation = displayedStation.value;
+    cancelAnimationFrame(readmeFrame);
+    clearSwitchWork();
+    readmePhase.value = 'closed';
+    readmeProgress.value = 0;
+    readmeBounds.value = null;
+    await nextTick();
+    if (!unmounted && route.meta.marsSurface === 'landing') {
+      targetRefs.get(focusBackStation)?.focus({ preventScroll: true });
+    }
+  },
+  { immediate: true },
+);
 
 watch(activeStation, (id) => emit('stationHover', id), { immediate: true });
-watch(cameraFocus, (progress) => emit('terminalFocus', progress));
 
-function cancelProjectSweep() {
-  projectSweep?.cancel();
-  projectSweep = null;
-}
+// Emit both target station and focus progress together so MarsOutpostScene glides smoothly behind the glass.
+watch(
+  [targetStation, cameraFocus, isReading],
+  ([station, progress, reading]) => {
+    emit('stationFocus', {
+      station,
+      progress: reading ? progress : 0,
+    });
+  },
+  { immediate: true },
+);
 
-async function sweepProject(stage: HTMLElement, project: MarsProject) {
-  const current = getComputedStyle(stage);
-  const opacity = Number(current.opacity);
-  const transform = current.transform;
-  cancelProjectSweep();
-  const previousIndex = displayedProject.value ? MARS_PROJECTS.indexOf(displayedProject.value) : -1;
-  const direction = MARS_PROJECTS.indexOf(project) > previousIndex ? 1 : -1;
-  projectDirection.value = direction;
-  const outgoing = stage.animate([
-    { transform, opacity, '--mars-project-scan': '-7%', '--mars-project-signal': '0' },
-    { opacity: opacity * 0.85, '--mars-project-scan': '35%', '--mars-project-signal': '0.64', offset: 0.54 },
-    { transform: `translateX(${-18 * direction}px)`, opacity: 0, '--mars-project-scan': '108%', '--mars-project-signal': '0' },
-  ], { duration: Math.max(40, 130 * opacity), easing: 'ease-in', fill: 'forwards' });
-  projectSweep = outgoing;
-  await outgoing.finished.catch(() => undefined);
-  if (projectSweep !== outgoing) return;
+function performChannelSwitch(nextStation: MarsScreenStationId) {
+  clearSwitchWork();
+  const seq = switchSeq;
 
-  projectRevealing.value = true;
-  displayedProject.value = project;
-  if (isProjected.value) beamPulse.value++;
-  const incoming = stage.animate([
-    { transform: `translateX(${22 * direction}px)`, opacity: 0.22 },
-    { transform: 'translateX(0)', opacity: 1 },
-  ], { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
-  projectSweep = incoming;
-  outgoing.cancel();
-  await incoming.finished.catch(() => undefined);
-  if (projectSweep === incoming) projectSweep = null;
-}
-
-watch([readmePhase, selectedProject, reducedMotion], ([phase, project, reduce]) => {
-  const stage = projectStage.value;
-  if (phase !== 'open' || reduce || !stage?.animate) {
-    cancelProjectSweep();
-    projectRevealing.value = false;
-    beamPulse.value = 0;
-    if (phase !== 'closing') displayedProject.value = project;
-  } else if (project && project !== displayedProject.value) {
-    void sweepProject(stage, project);
-  } else if (projectSweep) {
-    cancelProjectSweep();
-  }
-}, { flush: 'post' });
-
-function positionTabCursor() {
-  const tab = tabRow.value?.querySelector<HTMLElement>('[aria-current]');
-  if (tab) tabCursor.value = { left: tab.offsetLeft, width: tab.offsetWidth };
-}
-
-watch(tabRow, (row) => {
-  tabObserver?.disconnect();
-  if (!row) {
-    tabCursor.value = { left: 0, width: 0 };
+  if (reducedMotion.value || readmePhase.value !== 'open') {
+    displayedStation.value = nextStation;
     return;
   }
-  positionTabCursor();
-  if (typeof ResizeObserver === 'undefined') return;
-  tabObserver ??= new ResizeObserver(positionTabCursor);
-  tabObserver.observe(row);
-  for (const tab of row.querySelectorAll('a')) tabObserver.observe(tab);
-}, { flush: 'post' });
-watch(displayedProject, positionTabCursor, { flush: 'post' });
 
-watch([readmePhase, () => displayedProject.value?.id], ([phase], [previousPhase]) => {
-  if (phase !== 'open') return;
-  if (readmeScroll.value) readmeScroll.value.scrollTop = 0;
-  if (previousPhase !== 'open') {
-    const heading = route.hash === `#${displayedProject.value?.id}` ? projectHeading.value : readmeTitle.value;
-    heading?.focus({ preventScroll: true });
+  // Brief 120ms analog CRT tuning interference while background 3D camera glides to the new station.
+  switchGlitch.value = true;
+  const stage = projectStage.value;
+  if (stage?.animate) {
+    stageAnim = stage.animate(
+      [
+        { opacity: 1, filter: 'brightness(1.06)' },
+        { opacity: 0.42, filter: 'brightness(1.18)' },
+      ],
+      { duration: 60, easing: 'ease-in', fill: 'forwards' },
+    );
   }
-}, { flush: 'post' });
+
+  switchTimer = window.setTimeout(() => {
+    if (unmounted || seq !== switchSeq) return;
+    displayedStation.value = nextStation;
+    if (isProjected.value) beamPulse.value++;
+
+    if (stage?.animate) {
+      stageAnim?.cancel();
+      stageAnim = stage.animate(
+        [
+          { opacity: 0.35, transform: 'translateY(3px)' },
+          { opacity: 1, transform: 'translateY(0)' },
+        ],
+        { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+    }
+
+    switchTimer = window.setTimeout(() => {
+      if (unmounted || seq !== switchSeq) return;
+      switchGlitch.value = false;
+      switchTimer = 0;
+    }, 75);
+  }, 60);
+}
+
+watch(
+  [readmePhase, targetStation, reducedMotion],
+  ([phase, station]) => {
+    if (phase === 'closing' || phase === 'closed') return;
+    if (station !== displayedStation.value) {
+      performChannelSwitch(station);
+    }
+  },
+  { flush: 'post' },
+);
+
+function positionTabCursor() {
+  const tab = tabRow.value?.querySelector<HTMLElement>('[aria-current="location"]');
+  if (tab) {
+    tabCursor.value = { left: tab.offsetLeft, width: tab.offsetWidth };
+  }
+}
+
+function handleFontsReady() {
+  if (!unmounted) positionTabCursor();
+}
+
+watch(
+  tabRow,
+  (row) => {
+    tabObserver?.disconnect();
+    if (!row) {
+      tabCursor.value = { left: 0, width: 0 };
+      return;
+    }
+    positionTabCursor();
+    if (typeof ResizeObserver === 'undefined') return;
+    tabObserver ??= new ResizeObserver(positionTabCursor);
+    tabObserver.observe(row);
+    for (const tab of row.querySelectorAll('a')) tabObserver.observe(tab);
+  },
+  { flush: 'post' },
+);
+watch(displayedStation, positionTabCursor, { flush: 'post' });
+
+watch(
+  [readmePhase, displayedStation],
+  ([phase], [previousPhase]) => {
+    if (phase !== 'open') return;
+    if (readmeScroll.value) readmeScroll.value.scrollTop = 0;
+    if (previousPhase !== 'open') {
+      stationHeading.value?.focus({ preventScroll: true });
+    }
+  },
+  { flush: 'post' },
+);
+
+function buildStaticNoiseTile(): string {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  let seed = 20261223;
+  for (let i = 0; i < data.length; i += 4) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const v = (seed >>> 24) & 0xff;
+    data[i] = v;
+    data[i + 1] = v;
+    data[i + 2] = v;
+    data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
+}
 
 onMounted(() => {
+  noiseTileUrl.value = buildStaticNoiseTile();
+  document.fonts?.ready.then(handleFontsReady).catch(() => {});
+  document.fonts?.addEventListener?.('loadingdone', handleFontsReady);
   window.addEventListener('keydown', handleEscape);
   window.addEventListener('resize', syncReadmeLayout);
   projectionQuery.addEventListener('change', syncReadmeLayout);
@@ -324,16 +601,20 @@ onMounted(() => {
     }
   }
 });
+
 onBeforeUnmount(() => {
+  unmounted = true;
   cancelAnimationFrame(readmeFrame);
-  cancelProjectSweep();
-  emit('terminalFocus', 0);
+  clearSwitchWork();
+  emit('stationFocus', { station: 'terminal', progress: 0 });
+  emit('stationHover', null);
   panelObserver?.disconnect();
   tabObserver?.disconnect();
   panelObserver = null;
   panelEls.clear();
-  emit('stationHover', null);
+  targetRefs.clear();
   window.removeEventListener('keydown', handleEscape);
+  document.fonts?.removeEventListener?.('loadingdone', handleFontsReady);
   window.removeEventListener('resize', syncReadmeLayout);
   projectionQuery.removeEventListener('change', syncReadmeLayout);
   motionQuery.removeEventListener('change', syncReadmeLayout);
@@ -356,6 +637,7 @@ onBeforeUnmount(() => {
         <RouterLink
           v-for="{ id, label, to, equipment, point } in locations"
           :key="id"
+          :ref="(el) => setTargetLinkRef(id, el)"
           :to="to"
           class="outpost-target"
           :class="[`target-${id}`, { 'is-active': !isReading && activeStation === id }]"
@@ -366,7 +648,6 @@ onBeforeUnmount(() => {
           @mouseleave="clearHover(id)"
           @focus="focusStation(id, $event)"
           @blur="clearFocus(id)"
-          @click="lastTarget = $event.currentTarget as HTMLElement"
         >
           <span class="target-frame" aria-hidden="true" />
           <span class="target-hud" aria-hidden="true">
@@ -401,26 +682,38 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-if="isReading">
-      <svg v-if="projection" class="terminal-beams" aria-hidden="true" :style="{ '--terminal-beam-opacity': beamOpacity }">
+      <svg
+        v-if="projection"
+        class="terminal-beams"
+        aria-hidden="true"
+        :style="{
+          '--terminal-beam-opacity': beamOpacity,
+          '--crt-accent': activeTheme.accent,
+        }"
+      >
         <defs>
           <linearGradient
             v-for="corner in terminalCorners"
             :key="corner"
             :id="`terminal-beam-${corner}`"
             gradientUnits="userSpaceOnUse"
-            :x1="projection.source[corner].x" :y1="projection.source[corner].y"
-            :x2="projection.quad[corner].x" :y2="projection.quad[corner].y"
+            :x1="projection.source[corner].x"
+            :y1="projection.source[corner].y"
+            :x2="projection.quad[corner].x"
+            :y2="projection.quad[corner].y"
           >
-            <stop stop-color="#7ee8f2" />
-            <stop offset="1" :stop-color="corner.endsWith('l') ? '#a1f3f5' : '#ffb88c'" />
+            <stop :stop-color="activeTheme.accent" stop-opacity="0.92" />
+            <stop offset="1" :stop-color="activeTheme.accent" stop-opacity="0.28" />
           </linearGradient>
         </defs>
         <line
           v-for="corner in terminalCorners"
           :key="corner"
           :data-corner="corner"
-          :x1="projection.source[corner].x" :y1="projection.source[corner].y"
-          :x2="projection.quad[corner].x" :y2="projection.quad[corner].y"
+          :x1="projection.source[corner].x"
+          :y1="projection.source[corner].y"
+          :x2="projection.quad[corner].x"
+          :y2="projection.quad[corner].y"
           :stroke="`url(#terminal-beam-${corner})`"
         />
         <g v-if="beamPulse" :key="beamPulse">
@@ -434,93 +727,265 @@ onBeforeUnmount(() => {
           />
         </g>
       </svg>
+
       <div ref="readmeStage" class="readme-stage">
         <section
-          class="outpost-readme"
-          :class="{ 'is-projected': isProjected }"
+          class="outpost-crt"
+          :class="{
+            'is-projected': Boolean(projection),
+            'is-glitching': switchGlitch,
+          }"
           :data-phase="readmePhase"
+          :data-phosphor="activeTheme.phosphor"
           :style="readmeStyle"
           :inert="readmePhase !== 'open'"
-          aria-labelledby="mars-readme-title"
+          aria-labelledby="mars-crt-heading"
         >
-          <div class="readme-scan" aria-hidden="true" />
-          <div class="readme-bezel" aria-hidden="true" />
-          <div v-if="beamPulse" :key="beamPulse" class="readme-refresh" aria-hidden="true" />
-          <div class="readme-content">
-            <header class="readme-header">
-              <p class="readme-eyebrow">TERMINAL UPLINK · JEZERO OUTPOST · {{ projectCountLabel }} PROJECTS</p>
-              <h1 id="mars-readme-title" ref="readmeTitle" tabindex="-1">Project README</h1>
-              <button type="button" class="readme-close" @click="closeReadme">
-                ← Return to surface <kbd aria-hidden="true">Esc</kbd>
-              </button>
-              <nav aria-label="Projects" class="readme-index">
-                <div ref="tabRow" class="readme-tabs">
-                  <RouterLink
-                    v-for="project in MARS_PROJECTS"
-                    :key="project.id"
-                    :to="marsProjectPath(project.id)"
-                    replace
-                    :aria-current="displayedProject?.id === project.id ? 'location' : undefined"
-                  >
-                    {{ project.name }}
-                  </RouterLink>
+          <div class="crt-glass-sheen" aria-hidden="true" />
+          <div class="crt-scanlines" aria-hidden="true" />
+          <div class="crt-noise" aria-hidden="true" />
+          <div class="crt-raster-line" aria-hidden="true" />
+
+          <div class="crt-content">
+            <header class="crt-topbar">
+              <nav aria-label="火星站点频道" class="crt-channels">
+                <div ref="tabRow" class="crt-tabs">
                   <span
                     v-show="tabCursor.width"
-                    class="readme-tab-cursor"
-                    :style="{ transform: `translateX(${tabCursor.left}px) scaleX(${tabCursor.width})` }"
+                    class="crt-tab-slider"
+                    :style="{
+                      width: `${tabCursor.width}px`,
+                      transform: `translateX(${tabCursor.left}px)`,
+                    }"
                     aria-hidden="true"
                   />
+                  <RouterLink
+                    v-for="station in MARS_SCREEN_STATIONS"
+                    :key="station.id"
+                    :to="station.to"
+                    replace
+                    :aria-current="displayedStation === station.id ? 'location' : undefined"
+                  >
+                    {{ station.shortTab }}
+                  </RouterLink>
                 </div>
-                <span v-if="displayedProject" class="readme-channel">{{ displayedProject.channel }}</span>
               </nav>
+              <button type="button" class="crt-exit" @click="closeReadme">
+                ESC · RETURN
+              </button>
             </header>
-            <div ref="readmeScroll" class="readme-scroll">
-              <div ref="projectStage" class="project-stage">
+
+            <div ref="readmeScroll" class="crt-scroll">
+              <div ref="projectStage" class="crt-stage">
+                <!-- CH-01 / CH-02 / CH-03: Station Project Dossier -->
                 <article
                   v-if="displayedProject"
                   :id="displayedProject.id"
                   :key="displayedProject.id"
-                  class="readme-project"
-                  :class="{ 'is-revealing': projectRevealing }"
+                  class="crt-grid"
                 >
-                  <div class="project-detail">
-                    <header class="project-reveal">
-                      <p class="project-channel">{{ displayedProject.channel }}</p>
-                      <div class="project-head">
-                        <h2 ref="projectHeading" tabindex="-1">{{ displayedProject.name }}</h2>
-                        <span class="project-station">{{ displayedProject.station }}</span>
-                      </div>
-                    </header>
-                    <p class="project-summary project-reveal" style="--reveal-delay: 30ms">{{ displayedProject.summary }}</p>
-                    <section class="project-highlights project-reveal" style="--reveal-delay: 60ms">
-                      <h3>Architecture highlights</h3>
-                      <ul>
+                  <div class="crt-dossier">
+                    <p class="crt-channel-id">{{ displayedProject.channel }}</p>
+                    <h1 id="mars-crt-heading" ref="stationHeading" class="crt-title" tabindex="-1">
+                      {{ displayedProject.name }}
+                    </h1>
+                    <div class="crt-station-subrow">
+                      <span class="crt-station-tag">{{ displayedProject.stationTag }}</span>
+                      <svg
+                        class="crt-signal-wave"
+                        :class="`is-${displayedProject.signalKind}`"
+                        width="116"
+                        height="18"
+                        viewBox="0 0 116 18"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <rect x="2" y="8" width="2" height="2" opacity="0.45" />
+                        <rect x="7" y="7" width="2" height="4" opacity="0.6" />
+                        <rect x="12" y="8" width="2" height="2" opacity="0.5" />
+                        <rect x="17" y="5" width="2" height="8" opacity="0.72" />
+                        <rect x="22" y="3" width="2" height="12" opacity="0.86" />
+                        <rect x="27" y="6" width="2" height="6" opacity="0.75" />
+                        <rect x="32" y="8" width="2" height="2" opacity="0.5" />
+                        <rect x="37" y="4" width="2" height="10" opacity="0.82" />
+                        <rect x="42" y="1" width="2" height="16" opacity="1" />
+                        <rect x="47" y="5" width="2" height="8" opacity="0.78" />
+                        <rect x="52" y="2" width="2" height="14" opacity="0.92" />
+                        <rect x="57" y="6" width="2" height="6" opacity="0.7" />
+                        <rect x="62" y="3" width="2" height="12" opacity="0.88" />
+                        <rect x="67" y="0" width="2" height="18" opacity="1" />
+                        <rect x="72" y="4" width="2" height="10" opacity="0.85" />
+                        <rect x="77" y="7" width="2" height="4" opacity="0.65" />
+                        <rect x="82" y="5" width="2" height="8" opacity="0.74" />
+                        <rect x="87" y="8" width="2" height="2" opacity="0.48" />
+                        <rect x="92" y="6" width="2" height="6" opacity="0.62" />
+                        <rect x="97" y="8" width="2" height="2" opacity="0.46" />
+                        <rect x="102" y="7" width="2" height="4" opacity="0.52" />
+                        <rect x="107" y="8" width="2" height="2" opacity="0.38" />
+                        <rect x="112" y="8" width="2" height="2" opacity="0.3" />
+                      </svg>
+                    </div>
+
+                    <p class="crt-summary">{{ displayedProject.summary }}</p>
+
+                    <hr class="crt-rule" />
+
+                    <section class="crt-section">
+                      <h2>ARCHITECTURE</h2>
+                      <ul class="crt-points">
                         <li v-for="point in displayedProject.points" :key="point">{{ point }}</li>
                       </ul>
                     </section>
-                    <ul class="project-stack" aria-label="Tech stack">
-                      <li
-                        v-for="(tech, index) in splitStack(displayedProject.stack)"
-                        :key="tech"
-                        class="stack-chip project-reveal"
-                        :style="{ '--reveal-delay': `${90 + index * 18}ms` }"
-                      >
-                        {{ tech }}
-                      </li>
-                    </ul>
+
+                    <p class="crt-stack" aria-label="Tech stack">
+                      <template v-for="(tech, idx) in splitStack(displayedProject.stack)" :key="tech">
+                        <span v-if="idx > 0" class="crt-stack-dot" aria-hidden="true">·</span>
+                        <span>{{ tech }}</span>
+                      </template>
+                    </p>
+
                     <a
                       v-if="displayedProject.github"
-                      class="project-link project-reveal"
-                      style="--reveal-delay: 180ms"
+                      class="crt-github"
                       :href="displayedProject.github"
                       target="_blank"
                       rel="noopener noreferrer"
                     >
                       <span>View on GitHub</span>
-                      <span class="project-link-arrow" aria-hidden="true">↗</span>
+                      <span aria-hidden="true">↗</span>
                     </a>
                   </div>
-                  <MarsProjectTopology :project="displayedProject" :animate="readmePhase === 'open' && !reducedMotion" />
+
+                  <MarsProjectTopology
+                    :project="displayedProject"
+                    :animate="readmePhase === 'open' && !reducedMotion"
+                  />
+                </article>
+
+                <!-- CH-00: Field Terminal Master Directory -->
+                <article v-else id="terminal" key="terminal" class="crt-grid">
+                  <div class="crt-dossier">
+                    <p class="crt-channel-id">{{ MARS_TERMINAL_OVERVIEW.channel }}</p>
+                    <h1 id="mars-crt-heading" ref="stationHeading" class="crt-title" tabindex="-1">
+                      {{ MARS_TERMINAL_OVERVIEW.name }}
+                    </h1>
+                    <div class="crt-station-subrow">
+                      <span class="crt-station-tag">{{ MARS_TERMINAL_OVERVIEW.stationTag }}</span>
+                    </div>
+
+                    <p class="crt-summary">{{ MARS_TERMINAL_OVERVIEW.summary }}</p>
+
+                    <hr class="crt-rule" />
+
+                    <section class="crt-section">
+                      <h2>OUTPOST GUIDE</h2>
+                      <ul class="crt-points">
+                        <li v-for="point in MARS_TERMINAL_OVERVIEW.points" :key="point">{{ point }}</li>
+                      </ul>
+                    </section>
+
+                    <p class="crt-colophon">{{ MARS_TERMINAL_OVERVIEW.colophon }}</p>
+                  </div>
+
+                  <aside class="crt-directory" aria-label="前哨站项目目录">
+                    <div class="crt-schematic-head">
+                      <h2 class="crt-dir-heading">OUTPOST SCHEMATIC</h2>
+                      <span
+                        class="crt-schematic-status"
+                        :style="{ color: activeDirectoryAccent }"
+                      >
+                        {{ directoryHover ? `LINK · ${directoryHover.toUpperCase()}` : 'FIELD MAP' }}
+                      </span>
+                    </div>
+                    <svg
+                      class="crt-schematic"
+                      viewBox="0 0 320 132"
+                      role="group"
+                      aria-label="火星前哨站平面线框图，悬停或点击节点联动目录"
+                    >
+                      <!-- Rover tracks curve -->
+                      <path
+                        class="sch-track"
+                        d="M 88 128 C 118 96, 178 96, 224 72 C 254 56, 266 44, 278 26"
+                        fill="none"
+                      />
+                      <!-- Solar array west of PulseIM -->
+                      <rect class="sch-solar" x="28" y="34" width="22" height="10" rx="1" />
+                      <rect class="sch-solar" x="28" y="46" width="22" height="10" rx="1" />
+                      <line class="sch-cable" x1="50" y1="45" x2="86" y2="50" />
+                      <!-- Inter-station cables -->
+                      <path
+                        v-for="cable in SCHEMATIC_CABLES"
+                        :key="`${cable.from}-${cable.to}`"
+                        class="sch-cable"
+                        :class="{ 'is-active': isSchematicCableActive(cable.from, cable.to) }"
+                        :style="{ '--sch-color': activeDirectoryAccent }"
+                        :d="cable.d"
+                        fill="none"
+                      />
+                      <!-- Station pads & interactive labels -->
+                      <g
+                        v-for="node in SCHEMATIC_NODES"
+                        :key="node.id"
+                        class="sch-node"
+                        :class="{
+                          'is-here': node.id === 'terminal',
+                          'is-active': directoryHover === node.id,
+                          'is-shuttle': node.id === 'shuttle',
+                        }"
+                        :style="{ '--sch-color': node.accent }"
+                        :transform="`translate(${node.x} ${node.y})`"
+                        role="link"
+                        tabindex="0"
+                        :aria-label="node.id === 'shuttle' ? '返回火星轨道' : `前往 ${node.id}`"
+                        @mouseenter="directoryHover = node.id"
+                        @mouseleave="directoryHover = null"
+                        @focus="directoryHover = node.id"
+                        @blur="directoryHover = null"
+                        @click="node.id === 'shuttle' ? router.push(node.to) : router.replace(node.to)"
+                        @keydown.enter.prevent="node.id === 'shuttle' ? router.push(node.to) : router.replace(node.to)"
+                      >
+                        <circle class="sch-ring" r="14" />
+                        <circle class="sch-pad" r="9.5" />
+                        <text y="3.5" text-anchor="middle">{{ node.label }}</text>
+                      </g>
+                    </svg>
+
+                    <h2 class="crt-dir-heading">STATION DIRECTORY</h2>
+                    <ul class="crt-dir-list">
+                      <li v-for="project in MARS_PROJECTS" :key="project.id">
+                        <RouterLink
+                          :to="marsProjectPath(project.id)"
+                          replace
+                          class="crt-dir-item"
+                          :class="{ 'is-linked': directoryHover === project.id }"
+                          :style="{ '--item-accent': project.accent }"
+                          @mouseenter="directoryHover = project.id"
+                          @mouseleave="directoryHover = null"
+                          @focus="directoryHover = project.id"
+                          @blur="directoryHover = null"
+                        >
+                          <span class="crt-dir-code">CH-{{ project.channelCode }}</span>
+                          <span class="crt-dir-meta">
+                            <strong>{{ project.name }}</strong>
+                            <small>{{ project.station }} · {{ project.stack }}</small>
+                          </span>
+                          <span class="crt-dir-go" aria-hidden="true">→</span>
+                        </RouterLink>
+                      </li>
+                    </ul>
+
+                    <ul class="crt-dir-telemetry" aria-label="装置频道速览">
+                      <li v-for="(line, idx) in MARS_TERMINAL_OVERVIEW.telemetry" :key="line">
+                        <span>{{ line }}</span>
+                        <span
+                          v-if="idx === MARS_TERMINAL_OVERVIEW.telemetry.length - 1"
+                          class="crt-dir-cursor"
+                          aria-hidden="true"
+                        />
+                      </li>
+                    </ul>
+                  </aside>
                 </article>
               </div>
             </div>
@@ -531,19 +996,18 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
+<style>
+/* On-demand pixel display font: browsers only request zpix.woff2 once Mars CRT mounts. */
+@font-face {
+  font-family: 'Zpix';
+  src: url('/fonts/zpix.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+</style>
+
 <style scoped>
-@property --mars-project-scan {
-  syntax: '<percentage>';
-  inherits: true;
-  initial-value: -7%;
-}
-
-@property --mars-project-signal {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 0;
-}
-
 .mars-surface {
   position: fixed;
   inset: 0;
@@ -557,8 +1021,8 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(180deg, rgba(6, 8, 16, 0.56), transparent 24%, transparent 68%, rgba(16, 10, 13, 0.72)),
-    radial-gradient(ellipse at 48% 46%, transparent 54%, rgba(16, 9, 15, 0.3));
+    linear-gradient(180deg, rgba(6, 8, 16, 0.52), transparent 24%, transparent 72%, rgba(16, 10, 13, 0.64)),
+    radial-gradient(ellipse at 48% 46%, transparent 56%, rgba(16, 9, 15, 0.28));
 }
 
 .landing-interface.is-reading {
@@ -569,7 +1033,26 @@ onBeforeUnmount(() => {
   position: absolute;
   top: clamp(68px, 10.5svh, 114px);
   left: var(--gutter);
+  isolation: isolate;
   animation: station-arrival 540ms ease-out 200ms both;
+}
+
+/* Soft localized atmospheric scrim under hero title extending cleanly past viewport edge (no hard cut) */
+.outpost-title::before {
+  content: '';
+  position: absolute;
+  top: -42px;
+  right: -120px;
+  bottom: -48px;
+  left: calc(var(--gutter) * -1 - 24px);
+  z-index: -1;
+  background: radial-gradient(
+    ellipse 82% 76% at 32% 52%,
+    rgba(16, 11, 20, 0.50) 0%,
+    rgba(16, 11, 20, 0.24) 52%,
+    transparent 88%
+  );
+  pointer-events: none;
 }
 
 .outpost-plate {
@@ -611,9 +1094,9 @@ onBeforeUnmount(() => {
 
 .outpost-title p {
   margin: 10px 0 0;
-  color: #f1d0c0;
+  color: #fff0e6;
   font: italic clamp(14px, 1.4vw, 16px)/1.3 var(--font-ui);
-  text-shadow: 0 2px 10px rgba(20, 11, 15, 0.85);
+  text-shadow: 0 1px 4px rgba(10, 6, 14, 0.92), 0 3px 16px rgba(14, 8, 16, 0.88);
 }
 
 .outpost-stations {
@@ -644,10 +1127,10 @@ onBeforeUnmount(() => {
   pointer-events: auto;
 }
 
-.target-terminal { --marker-w: 110px; --marker-h: 64px; --marker-ink: #c1eaef; }
-.target-pulseim { --marker-w: 112px; --marker-h: 74px; }
-.target-onegate { --marker-w: 84px; --marker-h: 64px; }
-.target-complianceagent { --marker-w: 86px; --marker-h: 60px; --marker-ink: #c1eaef; }
+.target-terminal { --marker-w: 110px; --marker-h: 64px; --marker-ink: #9cf0d6; }
+.target-pulseim { --marker-w: 112px; --marker-h: 74px; --marker-ink: #ffc68d; }
+.target-onegate { --marker-w: 84px; --marker-h: 64px; --marker-ink: #f8de8b; }
+.target-complianceagent { --marker-w: 86px; --marker-h: 60px; --marker-ink: #9ceef6; }
 .target-shuttle { --marker-w: 102px; --marker-h: 58px; --marker-ink: #ffdcb3; }
 
 .target-frame {
@@ -664,7 +1147,7 @@ onBeforeUnmount(() => {
     var(--line) right bottom / 11px 1.25px,
     var(--line) right bottom / 1.25px 11px;
   background-repeat: no-repeat;
-  opacity: 0.3;
+  opacity: 0.34;
   pointer-events: none;
   transition:
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1) 265ms,
@@ -769,7 +1252,6 @@ onBeforeUnmount(() => {
     transition-delay: 0s;
   }
 
-  /* Diagonal leader shooting from locked bracket corner to panel bottom-left vertex */
   .target-hud::before {
     content: '';
     position: absolute;
@@ -789,7 +1271,6 @@ onBeforeUnmount(() => {
     transition: transform var(--leader-out) cubic-bezier(0.4, 0, 0.8, 1) var(--leader-out-delay);
   }
 
-  /* Glowing 3.5px anchor pip at the leader origin corner */
   .target-hud::after {
     content: '';
     position: absolute;
@@ -824,7 +1305,6 @@ onBeforeUnmount(() => {
     display: block;
   }
 
-  /* Unfold frosted glass fill & copy left-to-right inside the two racing border traces */
   .target-panel-reveal {
     position: relative;
     display: block;
@@ -850,7 +1330,6 @@ onBeforeUnmount(() => {
       transform var(--panel-in) cubic-bezier(0.22, 1, 0.36, 1) var(--panel-in-delay);
   }
 
-  /* Dual equal-length SVG perimeter paths racing from leader tip (bottom-left) to top-right diagonal */
   .caption-trace {
     position: absolute;
     inset: 0;
@@ -929,9 +1408,14 @@ onBeforeUnmount(() => {
   }
 }
 
+/* ============================================================================
+ * Frameless CRT Glass Projection (MARS_OUTPOST_CRT.md · 04-pulseim-frameless-crt)
+ * ============================================================================ */
+
 .readme-stage {
   position: absolute;
-  inset: max(80px, 12svh) 10vw max(24px, 14svh);
+  /* ~82% width × ~75% height on desktop, leaving TopBar above and the station's real 3D screen visible below */
+  inset: clamp(68px, 10svh, 114px) max(8vw, calc(50vw - 568px)) clamp(28px, 11.5svh, 148px);
 }
 
 .terminal-beams {
@@ -944,508 +1428,797 @@ onBeforeUnmount(() => {
   pointer-events: none;
   stroke-width: 1px;
   mix-blend-mode: screen;
-  filter: drop-shadow(0 0 3px rgb(126 232 242 / 0.62));
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--crt-accent, #ffb266) 65%, transparent));
 }
 
-.terminal-beams > line { opacity: var(--terminal-beam-opacity); }
+.terminal-beams > line {
+  opacity: var(--terminal-beam-opacity);
+  transition: opacity 220ms ease;
+}
 
 .terminal-beam-pulse {
   fill: none;
-  stroke-width: 2.8;
+  stroke-width: 2.4;
   stroke-linecap: round;
   stroke-dasharray: 0.16 1.2;
-  animation: terminal-beam-pulse 420ms cubic-bezier(0.3, 0.7, 0.45, 1) both;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .terminal-beam-pulse {
+    animation: terminal-beam-pulse 420ms cubic-bezier(0.3, 0.7, 0.45, 1) both;
+  }
 }
 
 @keyframes terminal-beam-pulse {
   0% { stroke-dashoffset: 0.17; opacity: 0; }
   18% { opacity: 1; }
-  74% { opacity: 0.9; }
+  74% { opacity: 0.85; }
   100% { stroke-dashoffset: -1.01; opacity: 0; }
 }
 
-.outpost-readme {
+.outpost-crt {
+  --crt-pixel-font: 'Zpix', var(--mono), ui-monospace, Consolas, monospace;
+  --crt-body-font: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --crt-glass-core: rgba(13, 10, 9, 0.78);
+  --crt-glass-edge: rgba(24, 15, 11, 0.42);
   position: absolute;
   z-index: 3;
   inset: 0;
-  border-radius: 5px;
+  border-radius: 18px;
+  /* Keep outer glass edges crisply transparent so 3D hardware stays readable around the perimeter */
   background:
-    linear-gradient(122deg, transparent 58%, rgb(197 235 255 / 0.053) 58.1%, transparent 79%),
-    linear-gradient(170deg, rgb(11 18 30 / 0.93), rgb(14 24 36 / 0.88));
+    radial-gradient(ellipse 72% 70% at 38% 52%, var(--crt-glass-core), var(--crt-glass-edge) 76%, rgba(28, 18, 12, 0.28) 100%);
+  -webkit-backdrop-filter: blur(2px) saturate(1.05);
+  backdrop-filter: blur(2px) saturate(1.05);
   box-shadow:
-    0 24px 64px rgb(4 9 15 / 0.46),
-    inset 0 0 0 1px rgb(199 226 233 / 0.37),
-    inset 0 0 22px rgb(109 208 232 / 0.08);
+    0 28px 72px rgba(4, 3, 6, 0.52),
+    0 0 34px color-mix(in srgb, var(--crt-accent) 18%, transparent),
+    inset 0 0 64px rgba(4, 3, 4, 0.68),
+    inset 0 0 24px color-mix(in srgb, var(--crt-accent) 11%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--crt-accent) 20%, transparent);
   overflow: hidden;
   isolation: isolate;
-  transform-origin: center;
+  transform-origin: center center;
 }
 
-.outpost-readme.is-projected {
+.outpost-crt[data-phosphor='mint'] {
+  --crt-glass-core: rgba(7, 15, 14, 0.78);
+  --crt-glass-edge: rgba(11, 24, 21, 0.42);
+}
+
+.outpost-crt[data-phosphor='gold'] {
+  --crt-glass-core: rgba(16, 13, 8, 0.78);
+  --crt-glass-edge: rgba(26, 21, 12, 0.42);
+}
+
+.outpost-crt[data-phosphor='cyan'] {
+  --crt-glass-core: rgba(7, 15, 20, 0.79);
+  --crt-glass-edge: rgba(11, 25, 32, 0.44);
+}
+
+.outpost-crt.is-projected {
   transform-origin: 0 0;
-  background:
-    linear-gradient(120deg, transparent 60%, rgb(197 235 255 / 0.06) 60.1%, transparent 79%),
-    linear-gradient(170deg, rgb(10 19 31 / 0.72), rgb(10 20 31 / 0.42) 48%, rgb(11 19 30 / 0.40));
-  -webkit-backdrop-filter: blur(5px) saturate(1.08);
-  backdrop-filter: blur(5px) saturate(1.08);
 }
 
-.outpost-readme[data-phase='open'] {
+.outpost-crt[data-phase='open'] {
   pointer-events: auto;
 }
 
-.readme-scan {
+/* Subtle curved glass reflection & soft vignette rim */
+.crt-glass-sheen {
   position: absolute;
   inset: 0;
+  z-index: 4;
+  border-radius: inherit;
   background:
-    repeating-linear-gradient(0deg, transparent 0 7px, rgb(126 232 242 / 0.12) 7px 8px),
-    radial-gradient(ellipse at center, #123440, #06121e 76%);
-  opacity: var(--scan-opacity);
-  clip-path: ellipse(var(--scan-radius) var(--scan-radius) at center);
+    radial-gradient(ellipse 80% 42% at 22% -10%, rgba(255, 244, 232, 0.085), transparent 65%),
+    linear-gradient(128deg, rgba(255, 242, 228, 0.045) 0%, transparent 28%, transparent 74%, rgba(255, 242, 228, 0.025) 100%);
   pointer-events: none;
 }
 
-.readme-bezel,
-.readme-bezel::after {
-  --left-glow: linear-gradient(#7ee8f2, #7ee8f2);
-  --right-glow: linear-gradient(#ffb88c, #ffb88c);
-  --corner-length: 26px;
-  --corner-stroke: 1.5px;
+/* Restrained horizontal CRT scanlines (0.08-0.12 target range; crisp & quiet over text) */
+.crt-scanlines {
   position: absolute;
   inset: 0;
-  z-index: 2;
-  background:
-    var(--left-glow) left top / var(--corner-length) var(--corner-stroke),
-    var(--left-glow) left top / var(--corner-stroke) var(--corner-length),
-    var(--left-glow) left bottom / var(--corner-length) var(--corner-stroke),
-    var(--left-glow) left bottom / var(--corner-stroke) var(--corner-length),
-    var(--right-glow) right top / var(--corner-length) var(--corner-stroke),
-    var(--right-glow) right top / var(--corner-stroke) var(--corner-length),
-    var(--right-glow) right bottom / var(--corner-length) var(--corner-stroke),
-    var(--right-glow) right bottom / var(--corner-stroke) var(--corner-length);
-  background-repeat: no-repeat;
+  z-index: 4;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 2px,
+    rgba(0, 0, 0, 0.58) 2px 3px
+  );
+  opacity: 0.1;
   pointer-events: none;
 }
 
-.readme-refresh {
+/* Restrained 20fps analog static snow grain (0.012-0.025 steady; brief 100-150ms spike on channel switch) */
+.crt-noise {
   position: absolute;
-  z-index: 3;
-  inset: 0 auto auto 0;
-  width: 45%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--project-accent), #ebffff 73%, transparent);
-  filter: drop-shadow(0 0 5px var(--project-accent));
+  inset: -32px;
+  z-index: 4;
+  background-image: var(--crt-noise-url);
+  background-size: 128px 128px;
+  opacity: 0.02;
+  mix-blend-mode: screen;
   pointer-events: none;
-  animation: readme-refresh 420ms ease-out both;
+  transition: opacity 80ms ease;
 }
 
-@keyframes readme-refresh {
-  from { transform: translateX(-100%); opacity: 0; }
-  26% { opacity: 1; }
-  to { transform: translateX(225%); opacity: 0; }
+.outpost-crt.is-glitching .crt-noise {
+  opacity: 0.16;
 }
 
-.readme-bezel::after {
-  content: '';
-  --corner-length: 13px;
-  --corner-stroke: 1px;
-  inset: 7px;
-  border: 1px solid rgb(187 221 235 / 0.12);
-  border-radius: 5px;
-  opacity: 0.65;
-}
+@media (prefers-reduced-motion: no-preference) {
+  .crt-noise {
+    animation: crt-snow 300ms steps(6, end) infinite;
+  }
 
-.readme-content {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  opacity: var(--content-opacity);
-}
-
-.outpost-readme[data-phase='closing'] .readme-content {
-  transition: opacity 90ms ease-out;
-}
-
-.readme-header {
-  position: relative;
-  z-index: 1;
-  flex-shrink: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px 16px;
-  padding: 20px 26px 16px;
-  border-bottom: 1px solid rgba(255, 216, 192, 0.14);
-}
-
-.readme-eyebrow {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: rgba(255, 205, 178, 0.72);
-  font: 11px/1.25 var(--mono);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.readme-header h1 {
-  margin: 0;
-  color: #fff4ee;
-  font: 500 clamp(26px, 3.2vw, 42px)/1 var(--font-display);
-  letter-spacing: 0.01em;
-}
-
-.readme-header h1:focus:not(:focus-visible),
-.readme-project h2:focus:not(:focus-visible) {
-  outline: none;
-}
-
-.readme-close {
-  align-self: center;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border: 1px solid rgba(255, 211, 185, 0.28);
-  border-radius: 6px;
-  background: rgba(255, 211, 185, 0.07);
-  color: #ffd8c2;
-  font: 500 13px/1.2 var(--font-ui);
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  box-shadow: inset 0 1px 0 rgba(255, 232, 216, 0.14);
-  transition:
-    border-color 180ms ease,
-    background-color 180ms ease,
-    color 180ms ease,
-    box-shadow 200ms ease;
-}
-
-.readme-close kbd {
-  padding: 2px 4px;
-  border: 1px solid rgb(255 211 185 / 0.2);
-  border-radius: 3px;
-  font: 10px/1 var(--mono);
-}
-
-.readme-close:hover {
-  border-color: rgba(255, 206, 176, 0.64);
-  background: rgba(255, 198, 164, 0.15);
-  color: #fff;
-  box-shadow:
-    0 0 16px rgba(255, 182, 142, 0.22),
-    inset 0 1px 0 rgba(255, 236, 222, 0.24);
-}
-
-.readme-index {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px 12px;
-  margin-top: 6px;
-}
-
-.readme-tabs {
-  position: relative;
-  display: flex;
-  gap: clamp(2px, 0.7vw, 9px);
-  max-width: 100%;
-}
-
-.readme-tab-cursor {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  width: 1px;
-  height: 1.5px;
-  transform-origin: left center;
-  background: var(--project-accent);
-  box-shadow: 0 0 6px var(--project-accent);
-  transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
-  pointer-events: none;
-}
-
-.readme-channel {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 7px;
-  border: 1px solid rgb(170 216 225 / 0.2);
-  border-radius: 4px;
-  color: var(--project-accent);
-  font: 10px/1.25 var(--mono);
-  letter-spacing: 0.03em;
-}
-
-.readme-channel::before {
-  content: '';
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 5px currentColor;
-}
-
-.readme-tabs a {
-  display: inline-flex;
-  align-items: center;
-  padding: 7px 10px;
-  border: 0;
-  color: rgba(247, 218, 203, 0.84);
-  font: 500 13px/1.25 var(--font-ui);
-  letter-spacing: 0.015em;
-  text-decoration: none;
-  transition:
-    border-color 180ms ease,
-    background-color 180ms ease,
-    color 180ms ease,
-    box-shadow 200ms ease;
-}
-
-.readme-tabs a:hover {
-  background: rgba(255, 211, 185, 0.11);
-  color: #fff;
-}
-
-.readme-tabs a[aria-current="location"] {
-  background: rgba(255, 184, 146, 0.09);
-  color: #fff6f0;
-}
-
-.readme-scroll {
-  position: relative;
-  z-index: 1;
-  min-height: 0;
-  flex: 1;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 4px 26px 28px;
-}
-
-.outpost-readme.is-projected .readme-scroll {
-  background: linear-gradient(90deg, rgb(8 16 26 / 0.72), rgb(8 16 26 / 0.48) 43%, transparent 88%);
-}
-
-@supports not selector(::-webkit-scrollbar) {
-  .readme-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 196, 167, 0.34) transparent;
+  .outpost-crt.is-glitching .crt-content {
+    animation: crt-tune-jitter 120ms steps(2, end) both;
   }
 }
 
-.readme-scroll::-webkit-scrollbar {
-  width: 4px;
+@keyframes crt-snow {
+  0% { transform: translate(0, 0); }
+  17% { transform: translate(-19px, 11px); }
+  34% { transform: translate(14px, -17px); }
+  51% { transform: translate(-9px, -21px); }
+  68% { transform: translate(23px, 9px); }
+  85% { transform: translate(-15px, 18px); }
+  100% { transform: translate(0, 0); }
 }
 
-.readme-scroll::-webkit-scrollbar-track {
+@keyframes crt-tune-jitter {
+  0% { transform: translateX(-3px); }
+  50% { transform: translateX(2px); }
+  100% { transform: translateX(0); }
+}
+
+/* Horizontal phosphor ignition line during CRT power-on and beam collapse */
+.crt-raster-line {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  top: 50%;
+  height: 2px;
+  z-index: 5;
+  transform: translateY(-50%);
+  background: linear-gradient(90deg, transparent, var(--crt-accent) 18%, #fff8ee 50%, var(--crt-accent) 82%, transparent);
+  box-shadow: 0 0 18px var(--crt-accent), 0 0 36px var(--crt-glow);
+  opacity: var(--raster-line-opacity);
+  pointer-events: none;
+}
+
+.crt-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: clamp(16px, 2.2vh, 22px) clamp(22px, 2.8vw, 36px) clamp(14px, 1.9vh, 20px);
+  opacity: var(--content-opacity);
+}
+
+.outpost-crt[data-phase='closing'] .crt-content {
+  transition: opacity 85ms ease-out;
+}
+
+/* Single-row frameless top channel bar + ESC · RETURN */
+.crt-topbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--crt-accent) 36%, transparent);
+}
+
+.crt-channels {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.crt-channels::-webkit-scrollbar {
+  display: none;
+}
+
+.crt-tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(6px, 1.4vw, 22px);
+}
+
+.crt-tab-slider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 2px;
+  background: var(--crt-accent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--crt-accent) 42%, transparent);
+  transition:
+    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease;
+  pointer-events: none;
+}
+
+.crt-tabs a {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 14px;
+  color: color-mix(in srgb, var(--crt-accent) 82%, #f4eadf);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.3;
+  font-size-adjust: from-font;
+  letter-spacing: 0.08em;
+  text-decoration: none;
+  white-space: nowrap;
+  -webkit-font-smoothing: none;
+  transition: color 160ms ease;
+}
+
+.crt-tabs a:hover {
+  color: #fffaf2;
+}
+
+.crt-tabs a[aria-current='location'] {
+  color: #16100b;
+}
+
+.crt-tabs a:focus-visible,
+.crt-exit:focus-visible,
+.crt-github:focus-visible,
+.crt-dir-item:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--crt-accent) 92%, #fff);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.crt-exit {
+  flex-shrink: 0;
+  padding: 5px 6px;
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--crt-accent) 84%, #f4eadf);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.3;
+  font-size-adjust: from-font;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-font-smoothing: none;
+  transition: color 160ms ease, text-shadow 160ms ease;
+}
+
+.crt-exit:hover {
+  color: #fffaf2;
+  text-shadow: 0 0 10px color-mix(in srgb, var(--crt-accent) 65%, transparent);
+}
+
+.crt-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 4px 4px;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .crt-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--crt-accent) 34%, transparent) transparent;
+  }
+}
+
+.crt-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.crt-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.readme-scroll::-webkit-scrollbar-thumb {
+.crt-scroll::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: rgba(255, 196, 167, 0.3);
+  background: color-mix(in srgb, var(--crt-accent) 30%, transparent);
 }
 
-.readme-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 212, 186, 0.58);
+.crt-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--crt-accent) 58%, transparent);
 }
 
-.readme-scroll::-webkit-scrollbar-button {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-.project-stage {
+.crt-stage {
   position: relative;
-  margin-top: 12px;
 }
 
-.project-stage::before,
-.project-stage::after {
-  content: '';
-  position: absolute;
-  z-index: 2;
-  inset: 0;
-  pointer-events: none;
-  opacity: var(--mars-project-signal);
-}
-
-.project-stage::before {
-  background: repeating-linear-gradient(0deg, transparent 0 4px, rgb(142 238 254 / 0.24) 4px 5px);
-  mask-image: linear-gradient(var(--project-scan-angle),
-    transparent calc(var(--mars-project-scan) - 25%),
-    rgb(0 0 0 / 0.8) calc(var(--mars-project-scan) - 3%),
-    transparent var(--mars-project-scan));
-}
-
-.project-stage::after {
-  background: linear-gradient(var(--project-scan-angle),
-    transparent calc(var(--mars-project-scan) - 24%),
-    rgb(92 223 250 / 0.16) calc(var(--mars-project-scan) - 3%),
-    rgb(139 242 255 / 0.34) calc(var(--mars-project-scan) - 2px),
-    #b5fffa var(--mars-project-scan),
-    transparent calc(var(--mars-project-scan) + 2px));
-  mask-image: linear-gradient(180deg, transparent, #000 15% 82%, transparent);
-  filter: drop-shadow(0 0 6px rgb(110 246 255 / 0.75));
-}
-
-.readme-project {
+/* 52% / 48% open two-column layout directly on glass (zero nested cards) */
+.crt-grid {
   display: grid;
   grid-template-columns: minmax(0, 52fr) minmax(0, 48fr);
-  gap: clamp(16px, 2.2vw, 30px);
-  padding-block: 8px 12px;
+  gap: clamp(20px, 3vw, 42px);
+  align-items: start;
 }
 
-.project-detail { min-width: 0; }
-
-.project-detail .project-channel {
-  margin: 0 0 4px;
-  color: var(--project-accent);
-  font: 10px/1.4 var(--mono);
-  letter-spacing: 0.095em;
+.crt-dossier {
+  position: relative;
+  min-width: 0;
+  isolation: isolate;
 }
 
-.project-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 5px 16px;
+/* Feather-masked localized backdrop blur & darkening behind prose only (right: 0 avoids horizontal scrollWidth inflation) */
+.crt-dossier::before {
+  content: '';
+  position: absolute;
+  inset: -6px 0 -8px -10px;
+  z-index: -1;
+  background: radial-gradient(
+    ellipse 86% 84% at 46% 48%,
+    rgba(8, 7, 10, 0.54) 0%,
+    rgba(8, 7, 10, 0.28) 54%,
+    transparent 90%
+  );
+  -webkit-backdrop-filter: blur(6.5px);
+  backdrop-filter: blur(6.5px);
+  -webkit-mask-image: radial-gradient(ellipse 88% 86% at 46% 48%, #000 38%, rgba(0, 0, 0, 0.45) 66%, transparent 90%);
+  mask-image: radial-gradient(ellipse 88% 86% at 46% 48%, #000 38%, rgba(0, 0, 0, 0.45) 66%, transparent 90%);
+  pointer-events: none;
 }
 
-.readme-project h2 {
+.crt-channel-id {
   margin: 0;
-  color: var(--project-accent);
-  font: 500 clamp(26px, 2.9vw, 37px)/1.12 var(--font-display);
+  color: color-mix(in srgb, var(--crt-accent) 84%, #f4e6d8);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.35;
+  font-size-adjust: from-font;
+  letter-spacing: 0.1em;
+  -webkit-font-smoothing: none;
+}
+
+.crt-title {
+  margin: 8px 0 0;
+  color: color-mix(in srgb, var(--crt-accent) 92%, #fff6eb);
+  font-family: var(--crt-pixel-font);
+  font-size: 36px;
+  line-height: 1.15;
+  font-weight: 400;
+  font-size-adjust: from-font;
+  letter-spacing: 0.03em;
+  text-shadow: 0 0 18px color-mix(in srgb, var(--crt-accent) 32%, transparent);
+  -webkit-font-smoothing: none;
   overflow-wrap: anywhere;
 }
 
-.project-station {
-  color: rgba(235, 200, 182, 0.68);
-  font: italic 12.5px/1.2 var(--font-ui);
+.crt-title:focus {
+  outline: none;
 }
 
-.readme-project p {
-  margin: 10px 0 0;
-  color: #ebdad4;
-  font: 15.5px/1.66 var(--font-article);
-  text-shadow: 0 1px 4px rgb(0 7 14 / 0.82);
+.crt-station-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 8px;
 }
 
-.project-highlights {
-  margin-top: 15px;
-  padding: 11px 12px 11px 14px;
-  border: 1px solid rgb(126 232 242 / 0.19);
-  border-left-color: #74cdda;
-  border-radius: 4px;
-  background: linear-gradient(110deg, rgb(25 60 73 / 0.49), rgb(14 32 45 / 0.45));
+.crt-station-tag {
+  color: color-mix(in srgb, var(--crt-accent) 82%, #f4e6d8);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.35;
+  font-size-adjust: from-font;
+  letter-spacing: 0.1em;
+  -webkit-font-smoothing: none;
 }
 
-.project-highlights h3 {
-  margin: 0 0 7px;
-  color: #9edbe5;
-  font: 11px/1.4 var(--mono);
-  letter-spacing: 0.075em;
-  text-transform: uppercase;
+.crt-signal-wave {
+  color: var(--crt-accent);
+  opacity: 0.82;
 }
 
-.project-highlights ul {
+@media (prefers-reduced-motion: no-preference) {
+  /* PulseIM (wave): symmetrical bidirectional transceiver heartbeat */
+  .crt-signal-wave.is-wave rect:nth-child(3n) {
+    transform-origin: center;
+    transform-box: fill-box;
+    animation: wave-breathe 1.6s ease-in-out infinite alternate;
+  }
+
+  .crt-signal-wave.is-wave rect:nth-child(5n) {
+    transform-origin: center;
+    transform-box: fill-box;
+    animation: wave-breathe 1.15s ease-in-out 0.3s infinite alternate;
+  }
+
+  /* OneGate (relay): staggered split-lane traffic cadence */
+  .crt-signal-wave.is-relay rect:nth-child(odd) {
+    transform-origin: bottom;
+    transform-box: fill-box;
+    animation: relay-pulse 1.5s steps(3, end) infinite;
+  }
+
+  .crt-signal-wave.is-relay rect:nth-child(even) {
+    transform-origin: top;
+    transform-box: fill-box;
+    animation: relay-pulse 1.5s steps(3, end) 0.55s infinite;
+  }
+
+  /* ComplianceAgent (trace): left-to-right evidence scan sweep */
+  .crt-signal-wave.is-trace rect {
+    animation: trace-sweep 2.6s ease-in-out infinite;
+  }
+
+  .crt-signal-wave.is-trace rect:nth-child(n+6) { animation-delay: 0.25s; }
+  .crt-signal-wave.is-trace rect:nth-child(n+11) { animation-delay: 0.5s; }
+  .crt-signal-wave.is-trace rect:nth-child(n+16) { animation-delay: 0.75s; }
+}
+
+@keyframes wave-breathe {
+  from { transform: scaleY(0.55); }
+  to { transform: scaleY(1.16); }
+}
+
+@keyframes relay-pulse {
+  0%, 100% { transform: scaleY(0.55); opacity: 0.45; }
+  50% { transform: scaleY(1.08); opacity: 1; }
+}
+
+@keyframes trace-sweep {
+  0%, 100% { opacity: 0.35; }
+  45% { opacity: 1; }
+}
+
+/* Crisp system sans-serif 15-16px for Chinese prose: zero phosphor blur */
+.crt-summary {
+  margin: 12px 0 0;
+  color: #f3eae1;
+  font: 400 15.5px/1.64 var(--crt-body-font);
+  letter-spacing: 0.01em;
+}
+
+.crt-rule {
+  margin: 14px 0 12px;
+  border: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--crt-accent) 38%, transparent);
+}
+
+.crt-section h2,
+.crt-dir-heading {
+  margin: 0 0 10px;
+  color: color-mix(in srgb, var(--crt-accent) 90%, #fff4e8);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.35;
+  font-weight: 400;
+  font-size-adjust: from-font;
+  letter-spacing: 0.12em;
+  -webkit-font-smoothing: none;
+}
+
+.crt-points {
   display: grid;
-  gap: 4px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
-  color: #e4ecec;
-  font: 13px/1.55 var(--font-article);
+  color: rgba(244, 235, 226, 0.92);
+  font: 400 15px/1.56 var(--crt-body-font);
 }
 
-.project-highlights li {
+.crt-points li {
   display: grid;
-  grid-template-columns: 6px minmax(0, 1fr);
-  gap: 7px;
+  grid-template-columns: 12px minmax(0, 1fr);
+  gap: 8px;
 }
 
-.project-highlights li::before {
+.crt-points li::before {
   content: '';
-  width: 4px;
-  height: 4px;
-  margin-top: 0.62em;
+  width: 6px;
+  height: 6px;
+  margin-top: 0.56em;
+  border: 1.25px solid var(--crt-accent);
   transform: rotate(45deg);
-  background: #8ce6ef;
-  box-shadow: 0 0 4px #6ebfc8;
 }
 
-.is-revealing .project-reveal {
-  animation: reveal-project-field 145ms ease-out var(--reveal-delay, 0ms) both;
-}
-
-@keyframes reveal-project-field {
-  from { transform: translateY(5px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-.project-stack {
+.crt-stack {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin: 12px 0 0;
-  padding: 0;
-  list-style: none;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 13px 0 0;
+  color: color-mix(in srgb, var(--crt-accent) 78%, #f5ece2);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.5;
+  font-size-adjust: from-font;
+  letter-spacing: 0.05em;
+  -webkit-font-smoothing: none;
 }
 
-.stack-chip {
-  padding: 3px 9px;
-  border: 1px solid rgba(255, 206, 178, 0.32);
-  border-radius: 999px;
-  background: rgba(255, 196, 162, 0.11);
-  color: #ffd8c2;
-  font: 11.5px/1.35 var(--mono);
-  letter-spacing: 0.03em;
+.crt-stack-dot {
+  opacity: 0.58;
 }
 
-.project-link {
+.crt-github {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 14px;
-  padding: 6px 13px;
-  border: 1px solid rgba(255, 211, 185, 0.28);
-  border-radius: 999px;
-  background: rgba(255, 211, 185, 0.065);
-  color: #ffd5bc;
-  font: 500 13px/1.2 var(--font-ui);
-  letter-spacing: 0.02em;
+  gap: 8px;
+  margin-top: 13px;
+  padding: 8px 18px;
+  border: 1px solid color-mix(in srgb, var(--crt-accent) 78%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--crt-accent) 6%, transparent);
+  color: color-mix(in srgb, var(--crt-accent) 92%, #fff8ee);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.3;
+  font-size-adjust: from-font;
+  letter-spacing: 0.07em;
   text-decoration: none;
-  box-shadow: inset 0 1px 0 rgba(255, 232, 216, 0.12);
-  transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 180ms ease,
-    background-color 180ms ease,
-    color 180ms ease,
-    box-shadow 200ms ease;
+  -webkit-font-smoothing: none;
+  transition: background-color 160ms ease, color 160ms ease, box-shadow 180ms ease;
 }
 
-.project-link:hover {
-  transform: translateY(-1px);
-  border-color: rgba(255, 206, 176, 0.68);
-  background: rgba(255, 198, 164, 0.15);
+.crt-github:hover {
+  background: color-mix(in srgb, var(--crt-accent) 18%, transparent);
   color: #fff;
-  box-shadow:
-    0 6px 18px rgba(10, 5, 12, 0.34),
-    0 0 16px rgba(255, 182, 142, 0.24),
-    inset 0 1px 0 rgba(255, 236, 222, 0.22);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--crt-accent) 28%, transparent);
 }
 
-.project-link-arrow {
-  font: 500 12px/1 var(--mono);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+.crt-colophon {
+  margin: 12px 0 0;
+  color: color-mix(in srgb, var(--crt-accent) 60%, #cfc6bc);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.45;
+  -webkit-font-smoothing: none;
 }
 
-.project-link:hover .project-link-arrow {
-  transform: translate(1.5px, -1.5px);
+/* CH-00 Station Directory + Outpost Schematic right column */
+.crt-directory {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  isolation: isolate;
+}
+
+.crt-directory::before {
+  content: '';
+  position: absolute;
+  inset: -6px 0 -8px -8px;
+  z-index: -1;
+  background: radial-gradient(
+    ellipse 88% 86% at 50% 50%,
+    rgba(7, 14, 13, 0.50) 0%,
+    rgba(7, 14, 13, 0.24) 56%,
+    transparent 90%
+  );
+  -webkit-backdrop-filter: blur(5.5px);
+  backdrop-filter: blur(5.5px);
+  -webkit-mask-image: radial-gradient(ellipse 88% 86% at 50% 50%, #000 40%, rgba(0, 0, 0, 0.42) 68%, transparent 90%);
+  mask-image: radial-gradient(ellipse 88% 86% at 50% 50%, #000 40%, rgba(0, 0, 0, 0.42) 68%, transparent 90%);
+  pointer-events: none;
+}
+
+.crt-schematic-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.crt-schematic-head .crt-dir-heading {
+  margin-bottom: 0;
+}
+
+.crt-schematic-status {
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+  -webkit-font-smoothing: none;
+  transition: color 160ms ease;
+}
+
+.crt-schematic {
+  display: block;
+  width: 100%;
+  max-height: 98px;
+  margin-bottom: 2px;
+  background:
+    linear-gradient(to right, color-mix(in srgb, var(--crt-accent) 7%, transparent) 1px, transparent 1px) 0 0 / 16px 16px,
+    linear-gradient(to bottom, color-mix(in srgb, var(--crt-accent) 7%, transparent) 1px, transparent 1px) 0 0 / 16px 16px;
+  border-radius: 6px;
+}
+
+.sch-track {
+  stroke: rgba(210, 224, 218, 0.22);
+  stroke-width: 1.1;
+  stroke-dasharray: 2 3;
+}
+
+.sch-solar {
+  fill: rgba(126, 232, 200, 0.08);
+  stroke: rgba(126, 232, 200, 0.34);
+  stroke-width: 0.9;
+}
+
+.sch-cable {
+  stroke: rgba(126, 232, 200, 0.32);
+  stroke-width: 1.2;
+  transition: stroke 160ms ease, stroke-width 160ms ease, filter 160ms ease;
+}
+
+.sch-cable.is-active {
+  stroke: var(--sch-color, var(--crt-accent));
+  stroke-width: 2;
+  filter: drop-shadow(0 0 4px var(--sch-color, var(--crt-accent)));
+}
+
+.sch-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.sch-ring {
+  fill: none;
+  stroke: var(--sch-color);
+  stroke-width: 1;
+  opacity: 0;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.sch-pad {
+  fill: rgba(8, 16, 15, 0.85);
+  stroke: var(--sch-color);
+  stroke-width: 1.15;
+  transition: fill 160ms ease, stroke-width 160ms ease;
+}
+
+.sch-node.is-here .sch-ring {
+  opacity: 0.55;
+  stroke-dasharray: 2 2;
+}
+
+.sch-node.is-active .sch-ring,
+.sch-node:focus-visible .sch-ring {
+  opacity: 0.92;
+  transform: scale(1.1);
+}
+
+.sch-node.is-active .sch-pad,
+.sch-node:focus-visible .sch-pad {
+  fill: color-mix(in srgb, var(--sch-color) 28%, rgba(8, 16, 15, 0.92));
+  stroke-width: 1.8;
+}
+
+.sch-node text {
+  fill: color-mix(in srgb, var(--sch-color) 72%, #fff);
+  font-family: var(--crt-pixel-font);
+  font-size: 9px;
+  pointer-events: none;
+}
+
+.crt-dir-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid color-mix(in srgb, var(--crt-accent) 24%, transparent);
+}
+
+.crt-dir-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--crt-accent) 18%, transparent);
+  background: transparent;
+  color: #f2ebe3;
+  text-decoration: none;
+  transition: border-color 160ms ease, background-color 160ms ease, padding-left 160ms ease;
+}
+
+.crt-dir-item:hover,
+.crt-dir-item.is-linked {
+  border-bottom-color: color-mix(in srgb, var(--item-accent) 76%, transparent);
+  background: color-mix(in srgb, var(--item-accent) 10%, transparent);
+  padding-left: 10px;
+}
+
+.crt-dir-code {
+  padding: 3px 7px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--item-accent) 18%, transparent);
+  color: var(--item-accent);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  line-height: 1.25;
+  -webkit-font-smoothing: none;
+}
+
+.crt-dir-meta {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.crt-dir-meta strong {
+  color: color-mix(in srgb, var(--item-accent) 70%, #fff);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.3;
+  -webkit-font-smoothing: none;
+}
+
+.crt-dir-meta small {
+  color: rgba(235, 228, 220, 0.78);
+  font: 13px/1.4 var(--crt-body-font);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crt-dir-go {
+  color: var(--item-accent);
+  font-family: var(--crt-pixel-font);
+  font-size: 12px;
+}
+
+.crt-dir-telemetry {
+  display: grid;
+  gap: 3px;
+  margin: 2px 0 0;
+  padding: 7px 0 0;
+  list-style: none;
+  border-top: 1px solid color-mix(in srgb, var(--crt-accent) 24%, transparent);
+  color: rgba(232, 240, 236, 0.86);
+  font: 12.5px/1.42 var(--crt-body-font);
+}
+
+.crt-dir-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 12px;
+  margin-left: 6px;
+  vertical-align: -1px;
+  background: var(--crt-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .crt-dir-cursor {
+    animation: dir-blink 1.05s steps(2, start) infinite;
+  }
+}
+
+@keyframes dir-blink {
+  to { visibility: hidden; }
+}
+
+/* ============================================================================
+ * Responsive & Mobile <= 920px (Single column + preserved 3+2 landing buttons)
+ * ============================================================================ */
+
+@media (max-width: 960px) {
+  .crt-title {
+    font-size: 24px;
+  }
 }
 
 @media (max-width: 920px), (max-height: 520px) {
@@ -1454,12 +2227,32 @@ onBeforeUnmount(() => {
   }
 
   .readme-stage {
-    inset: 72px clamp(14px, 4vw, 32px) max(14px, 4svh);
+    inset: 68px clamp(12px, 3.5vw, 24px) max(12px, 3svh);
+  }
+
+  .outpost-crt {
+    border-radius: 14px;
+  }
+
+  .crt-content {
+    padding: 14px 16px 16px;
   }
 }
 
 @media (max-width: 920px) {
-  .readme-project { grid-template-columns: minmax(0, 1fr); }
+  .crt-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .crt-topbar {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .crt-title {
+    font-size: 24px;
+  }
 }
 
 @media (max-width: 920px), (max-height: 520px), (hover: none), (pointer: coarse) {
@@ -1538,37 +2331,45 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 480px) {
-  .readme-header,
-  .readme-scroll {
-    padding-inline: 16px;
-  }
-
-  .readme-header {
+@media (max-width: 600px) {
+  .crt-topbar {
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
-    padding-top: 18px;
-    padding-bottom: 14px;
+    padding-bottom: 10px;
   }
 
-  .readme-eyebrow {
-    font-size: 10.5px;
-    letter-spacing: 0.12em;
+  .crt-exit {
+    order: -1;
+    align-self: flex-end;
+    padding: 2px 0;
   }
 
-  .readme-header h1 {
-    font-size: clamp(22px, 6.4vw, 26px);
-    white-space: nowrap;
+  .crt-channels {
+    overflow-x: visible;
   }
 
-  .readme-close {
-    padding: 6px 10px;
-    font-size: 12px;
+  .crt-tabs {
+    display: flex;
+    width: 100%;
+    justify-content: space-between;
+    gap: 2px;
   }
 
-  .readme-close kbd { display: none; }
+  .crt-tabs a {
+    padding: 4px 5px;
+    font-size: 11px;
+    letter-spacing: 0.02em;
+  }
+}
 
-  .readme-project h2 {
-    font-size: 25px;
+@media (max-width: 480px) {
+  .crt-summary {
+    font-size: 15px;
+  }
+
+  .crt-points {
+    font-size: 14.5px;
   }
 }
 
@@ -1580,15 +2381,15 @@ onBeforeUnmount(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .outpost-title,
-  .outpost-stations,
-  .is-revealing .project-reveal,
-  .readme-refresh,
-  .terminal-beam-pulse {
+  .outpost-stations {
     animation: none;
   }
 
-  .readme-refresh,
-  .terminal-beam-pulse { display: none; }
+  .crt-noise,
+  .crt-raster-line,
+  .terminal-beam-pulse {
+    display: none;
+  }
 
   .target-hud,
   .target-hud::before,
@@ -1599,12 +2400,12 @@ onBeforeUnmount(() => {
   .target-frame,
   .target-caption,
   .target-return-icon,
-  .outpost-readme[data-phase='closing'] .readme-content,
-  .readme-close,
-  .readme-tabs a,
-  .readme-tab-cursor,
-  .project-link,
-  .project-link-arrow,
+  .outpost-crt[data-phase='closing'] .crt-content,
+  .crt-tabs a,
+  .crt-tab-slider,
+  .crt-exit,
+  .crt-github,
+  .crt-dir-item,
   .outpost-target,
   .outpost-target.is-active .target-hud::before,
   .outpost-target.is-active .target-hud::after,

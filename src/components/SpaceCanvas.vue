@@ -12,7 +12,7 @@ import {
 } from '@/scene/SolarEngine';
 import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { WorldKey } from '@/config/worlds';
-import { MARS_SURFACE_PATH, type MarsTargetId } from '@/data/marsProjects';
+import { MARS_SURFACE_PATH, type MarsScreenStationId, type MarsStationFocusState, type MarsTargetId } from '@/data/marsProjects';
 import { LUNAR_LABS, lunarLabHashPath, type LunarLabId } from '@/data/lunarLabs';
 import { useFlight } from '@/composables/useFlight';
 import { useSolarClock } from '@/composables/useSolarClock';
@@ -30,13 +30,15 @@ const props = defineProps<{
   terminatorParams: { sunAngle: number; scatter: number };
   marsSurface: boolean;
   marsHoveredStation: MarsTargetId | null;
-  marsTerminalFocus: number;
+  marsStationFocus: MarsStationFocusState;
+  marsRetryNonce: number;
 }>();
 const emit = defineEmits<{
   surveyZoom: [progress: number];
   marsTargets: [points: MarsTargetPoint[]];
-  marsTerminalQuad: [quad: MarsTerminalQuad];
+  marsScreenProjection: [projection: { quad: MarsTerminalQuad; station: MarsScreenStationId; valid: boolean }];
   marsPhase: [phase: MarsSurfacePhase];
+  marsError: [message: string | null];
 }>();
 const router = useRouter();
 
@@ -730,7 +732,8 @@ onMounted(() => {
       }
     },
     onMarsTargets: (points) => emit('marsTargets', points),
-    onMarsTerminalQuad: (quad) => emit('marsTerminalQuad', quad),
+    onMarsScreenProjection: (projection) => emit('marsScreenProjection', projection),
+    onMarsError: (message) => emit('marsError', message),
     onMarsPhase: (phase, surface, dust) => {
       marsSkyVisible.value = surface;
       if (marsDustRef.value) marsDustRef.value.style.opacity = dust.toFixed(3);
@@ -765,7 +768,7 @@ onMounted(() => {
   engine.setSurvey(props.surveySite);
   engine.setDetailMode(isDetailView.value && !props.surveySite, true);
   engine.setMarsHoveredStation(props.marsHoveredStation);
-  engine.setMarsTerminalFocus(props.marsTerminalFocus);
+  engine.setMarsStationFocus(props.marsStationFocus);
   void engine.mount(planetCanvasRef.value, currentWorld.value);
   window.addEventListener('resize', handleResize);
   window.addEventListener('pointerdown', handlePointerDown);
@@ -822,7 +825,8 @@ watch(() => props.marsSurface, (surface) => {
 });
 
 watch(() => props.marsHoveredStation, (id) => engine?.setMarsHoveredStation(id));
-watch(() => props.marsTerminalFocus, (progress) => engine?.setMarsTerminalFocus(progress));
+watch(() => props.marsStationFocus, (focus) => engine?.setMarsStationFocus(focus), { deep: true });
+watch(() => props.marsRetryNonce, () => engine?.retryMarsOutpost());
 
 watch(() => props.nebulaSpeed, speed => { if (engine) engine.nebulaSpeed = speed; });
 watch(() => props.plot, plot => engine?.setTelemetryPlot(plot));
@@ -1093,70 +1097,16 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
+/* Minimal solid twilight fallback backdrop; live inverted Martian sky dome + Phobos render inside MarsOutpostScene */
 .mars-sky {
-  background:
-    radial-gradient(
-      ellipse 46% 30% at -4% 43%,
-      rgba(255, 206, 168, 0.78),
-      rgba(255, 166, 126, 0.42) 34%,
-      rgba(214, 125, 102, 0.14) 58%,
-      transparent 78%
-    ),
-    radial-gradient(
-      ellipse 92% 24% at 24% 45%,
-      rgba(236, 164, 130, 0.34),
-      rgba(176, 114, 102, 0.16) 54%,
-      transparent 82%
-    ),
-    radial-gradient(
-      ellipse 70% 28% at 86% 36%,
-      rgba(116, 84, 122, 0.24),
-      transparent 72%
-    ),
-    linear-gradient(
-      180deg,
-      #040710 0%,
-      #090e1c 12%,
-      #13192b 22%,
-      #27253a 31%,
-      #4d3c4d 37.5%,
-      #845d5c 43%,
-      #ae7c6a 48.5%,
-      #9a6554 57%,
-      #6f3d34 100%
-    );
-}
-
-.mars-sky::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 46%;
-  background: url('/textures/deep-sky.webp') 59% 21% / max(116vw, 960px) auto no-repeat;
-  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.72) 40%, rgba(0, 0, 0, 0.16) 72%, transparent 95%);
-  mix-blend-mode: screen;
-  opacity: 0.9;
-  filter: saturate(1.08) contrast(1.04);
-}
-
-.mars-sky::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 12% 9%, rgba(218, 229, 255, 0.56) 0.55px, transparent 1.45px),
-    radial-gradient(circle at 22% 16%, rgba(246, 232, 222, 0.44) 0.5px, transparent 1.35px),
-    radial-gradient(circle at 31% 7%, rgba(215, 228, 255, 0.52) 0.55px, transparent 1.45px),
-    radial-gradient(circle at 38% 12%, rgba(242, 227, 218, 0.68) 0.7px, transparent 1.65px),
-    radial-gradient(circle at 46% 21%, rgba(224, 222, 240, 0.42) 0.5px, transparent 1.3px),
-    radial-gradient(circle at 53% 18%, rgba(211, 224, 252, 0.74) 0.7px, transparent 1.65px),
-    radial-gradient(circle at 59% 11%, rgba(246, 224, 204, 0.48) 0.55px, transparent 1.4px),
-    radial-gradient(circle at 64% 8%, rgba(214, 228, 255, 0.76) 0.75px, transparent 1.75px),
-    radial-gradient(circle at 67% 22%, rgba(226, 218, 232, 0.56) 0.6px, transparent 1.45px),
-    radial-gradient(circle at 73% 15%, rgba(216, 228, 252, 0.46) 0.55px, transparent 1.35px),
-    radial-gradient(circle at 78% 14%, rgba(214, 226, 252, 0.72) 0.68px, transparent 1.6px),
-    radial-gradient(circle at 83% 7%, rgba(245, 236, 228, 0.52) 0.55px, transparent 1.4px),
-    radial-gradient(circle at 88% 24%, rgba(215, 224, 248, 0.46) 0.5px, transparent 1.35px),
-    radial-gradient(circle at 93% 13%, rgba(220, 232, 255, 0.54) 0.6px, transparent 1.45px);
+  background: linear-gradient(
+    180deg,
+    #060b18 0%,
+    #141e36 28%,
+    #45354b 44%,
+    #966253 56%,
+    #6e3d33 100%
+  );
 }
 
 .mars-handoff-dust {
