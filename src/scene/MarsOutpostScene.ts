@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import type { MarsScreenStationId, MarsTargetId } from '@/data/marsProjects';
 import {
+  MARS_MODEL_IDS,
+  PAD_DECK_Y,
+  collectModelResources,
+  disposeObjectResources,
+  loadMarsStationModel,
+  shouldUseProceduralMarsModels,
+} from './marsModels';
+import {
   createMarsSkyDome,
   enhanceBasaltRockMaterial,
   enhanceEscarpmentMaterial,
@@ -29,6 +37,10 @@ export interface MarsOutpostProjection {
   screenQuad: MarsTerminalQuad;
   quadStation: MarsScreenStationId;
   quadValid: boolean;
+}
+
+export interface MarsOutpostSceneOptions {
+  onModelLoaded?: () => void;
 }
 
 interface StationScreenRig {
@@ -92,6 +104,35 @@ interface SignalPulseRing {
   offset: number;
 }
 
+interface EmissiveMatEntry {
+  mat: THREE.MeshStandardMaterial;
+  baseColor: THREE.Color;
+  baseEmissiveIntensity: number;
+}
+
+interface DishBarNode {
+  node: THREE.Object3D;
+  baseScaleY: number;
+}
+
+interface StationRigRefs {
+  id: MarsTargetId;
+  group: THREE.Group;
+  proceduralGroup: THREE.Group;
+  modelGroup: THREE.Group | null;
+}
+
+const OBSTACLE_PADDING: Record<MarsScreenStationId, { padXZ: number; padTop: number }> = {
+  terminal: { padXZ: 0.75, padTop: 0.6 },
+  pulseim: { padXZ: 0.9, padTop: 0.75 },
+  onegate: { padXZ: 1.05, padTop: 0.95 },
+  complianceagent: { padXZ: 0.9, padTop: 0.75 },
+};
+
+const GLASS_MAT_RE = /glass/i;
+const INDICATOR_MAT_RE = /^(mint|amber|gold|cyan|orange_beacon)/i;
+const ANIM_LEAF_NODE_RE = /^anim_(terminal_scan|terminal_line_\d+|dish_bar_\d+|relay_bar_\d+|lab_bar_\d+|lab_beacon|shuttle_thruster)$/;
+
 export class MarsOutpostScene {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(40, 1, 0.2, 220);
@@ -118,6 +159,12 @@ export class MarsOutpostScene {
   private readonly materials = new Set<THREE.Material>();
   private readonly textures = new Set<THREE.Texture>();
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private readonly modelAbort = new AbortController();
+  private disposed = false;
+  private readonly onModelLoaded?: () => void;
+  private readonly stations = new Map<MarsTargetId, StationRigRefs>();
+  private readonly signalRingObjects = new Set<THREE.Object3D>();
+  private signalRingBaseY = 1.06;
 
   private readonly regolithBumpTexture: THREE.CanvasTexture;
   private readonly regolithRoughnessTexture: THREE.CanvasTexture;
@@ -131,21 +178,31 @@ export class MarsOutpostScene {
   private readonly padStudMat: THREE.MeshStandardMaterial;
   private readonly contactAoMat: THREE.MeshBasicMaterial;
 
-  private readonly dishAzimuth = new THREE.Group();
-  private readonly dishBars: THREE.Mesh[] = [];
-  private readonly dishBarMat: THREE.MeshStandardMaterial;
-  private readonly dishBarColor: THREE.Color;
-  private readonly relayLights: THREE.MeshStandardMaterial[] = [];
-  private readonly terminalLineMat: THREE.MeshStandardMaterial;
-  private readonly terminalLineColor: THREE.Color;
-  private readonly terminalScanMat: THREE.MeshStandardMaterial;
-  private readonly terminalScanColor: THREE.Color;
-  private readonly terminalScanMesh: THREE.Mesh;
-  private readonly labBars: THREE.MeshStandardMaterial[] = [];
-  private readonly labBeaconMat: THREE.MeshStandardMaterial;
-  private readonly shuttleThrusterMat: THREE.MeshStandardMaterial;
+  private dishAzimuth: THREE.Object3D = new THREE.Group();
+  private dishBarNodes: DishBarNode[] = [];
+  private dishBarMats: EmissiveMatEntry[] = [];
+  private relayLightMats: THREE.MeshStandardMaterial[] = [];
+  private terminalLineMats: EmissiveMatEntry[] = [];
+  private terminalScanMats: EmissiveMatEntry[] = [];
+  private terminalScanNode: THREE.Object3D;
+  private terminalScanBaseX = -0.24;
+  private labBarMats: THREE.MeshStandardMaterial[] = [];
+  private labBeaconMats: THREE.MeshStandardMaterial[] = [];
+  private shuttleThrusterMats: THREE.MeshStandardMaterial[] = [];
   private readonly signalRings: SignalPulseRing[] = [];
   private readonly glowAccents: GlowAccent[] = [];
+
+  private readonly terminalScreenGlow: THREE.Sprite;
+  private readonly dishScreenGlow: THREE.Sprite;
+  private readonly dishHornGlow: THREE.Sprite;
+  private readonly relayScreenGlow: THREE.Sprite;
+  private readonly relayBeaconGlow: THREE.Sprite;
+  private readonly labBeaconGlow: THREE.Sprite;
+  private readonly labScreenGlow: THREE.Sprite;
+  private readonly labAirlockGlow: THREE.Sprite;
+  private readonly shuttleNavLeftGlow: THREE.Sprite;
+  private readonly shuttleNavRightGlow: THREE.Sprite;
+  private readonly shuttleThrusterGlow: THREE.Sprite;
 
   private readonly windDust: THREE.Sprite[];
   private readonly touchdownDust: THREE.Sprite[];
@@ -187,7 +244,8 @@ export class MarsOutpostScene {
   private width = 0;
   private height = 0;
 
-  constructor() {
+  constructor(options: MarsOutpostSceneOptions = {}) {
+    this.onModelLoaded = options.onModelLoaded;
     const fogColor = new THREE.Color('#966253');
     this.scene.fog = new THREE.FogExp2(fogColor, 0.0148);
     // Single source of truth for sky dome sun halo, Phobos phase, PMREM reflections, and directional sunlight shadows.
@@ -293,29 +351,30 @@ export class MarsOutpostScene {
     const terminal = this.place('terminal', -6.1, 5.2, 1.32);
     this.pad(terminal, 1.44, 8, '#7ee8c8');
     this.contactAo(terminal, 1.18, 0.085, 0.46);
-    this.box(terminal, frame, [1.42, 0.16, 0.98], [0, 0.16, 0]);
-    this.box(terminal, titanium, [1.08, 0.88, 0.68], [0, 0.66, -0.04]);
+    const terminalProc = this.createProceduralGroup('terminal', terminal);
+    this.box(terminalProc, frame, [1.42, 0.16, 0.98], [0, 0.16, 0]);
+    this.box(terminalProc, titanium, [1.08, 0.88, 0.68], [0, 0.66, -0.04]);
     for (const side of [-1, 1]) {
-      this.box(terminal, frame, [0.065, 0.72, 0.56], [side * 0.57, 0.64, -0.04]);
+      this.box(terminalProc, frame, [0.065, 0.72, 0.56], [side * 0.57, 0.64, -0.04]);
     }
-    this.box(terminal, frame, [0.68, 0.44, 0.16], [0, 0.58, -0.42]);
+    this.box(terminalProc, frame, [0.68, 0.44, 0.16], [0, 0.58, -0.42]);
     // Power & data cable conduit from pedestal rear into pad junction box
-    this.box(terminal, frame, [0.22, 0.1, 0.2], [0.46, 0.13, -0.68]);
+    this.box(terminalProc, frame, [0.22, 0.1, 0.2], [0.46, 0.13, -0.68]);
     const conduitCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0.24, 0.58, -0.46),
       new THREE.Vector3(0.36, 0.38, -0.58),
       new THREE.Vector3(0.45, 0.17, -0.66),
     ]);
-    this.mesh(terminal, new THREE.TubeGeometry(conduitCurve, 12, 0.032, 7, false), copper, [0, 0, 0]);
+    this.mesh(terminalProc, new THREE.TubeGeometry(conduitCurve, 12, 0.032, 7, false), copper, [0, 0, 0]);
     // Compact side weather telemetry mast
-    this.mesh(terminal, new THREE.CylinderGeometry(0.016, 0.024, 1.12, 8), titanium, [-0.88, 0.64, -0.34]);
-    this.box(terminal, frame, [0.16, 0.022, 0.022], [-0.88, 1.12, -0.34]);
-    this.mesh(terminal, new THREE.SphereGeometry(0.032, 8, 6), mint, [-0.88, 1.22, -0.34], false);
+    this.mesh(terminalProc, new THREE.CylinderGeometry(0.016, 0.024, 1.12, 8), titanium, [-0.88, 0.64, -0.34]);
+    this.box(terminalProc, frame, [0.16, 0.022, 0.022], [-0.88, 1.12, -0.34]);
+    this.mesh(terminalProc, new THREE.SphereGeometry(0.032, 8, 6), mint, [-0.88, 1.22, -0.34], false);
 
     const consoleGroup = new THREE.Group();
     consoleGroup.position.set(0, 1.3, 0.08);
     consoleGroup.rotation.x = -0.38;
-    terminal.add(consoleGroup);
+    terminalProc.add(consoleGroup);
     this.box(consoleGroup, ivory, [1.56, 0.7, 0.2], [0, 0, 0]);
     // Armored anti-glare visor hood (brow + side cheek shields)
     this.box(consoleGroup, titanium, [1.6, 0.055, 0.34], [0, 0.355, 0.09]);
@@ -332,37 +391,45 @@ export class MarsOutpostScene {
       bl: consoleGroup.localToWorld(new THREE.Vector3(-0.63, -0.21, 0.116)),
     };
     const terminalCenter = consoleGroup.localToWorld(new THREE.Vector3(0, 0.02, 0.116));
-    this.terminalLineMat = this.trackMaterial(mint.clone());
-    this.terminalLineColor = mint.color.clone();
-    this.box(consoleGroup, this.terminalLineMat, [0.64, 0.024, 0.02], [-0.18, 0.13, 0.12], false);
-    this.box(consoleGroup, this.terminalLineMat, [0.46, 0.018, 0.02], [-0.27, 0.055, 0.12], false);
-    this.box(consoleGroup, this.terminalLineMat, [0.54, 0.018, 0.02], [-0.23, -0.02, 0.12], false);
-    this.terminalScanMat = this.standardMaterial('#42a68d', {
+    const terminalLineMat = this.trackMaterial(mint.clone());
+    this.terminalLineMats.push({
+      mat: terminalLineMat,
+      baseColor: terminalLineMat.color.clone(),
+      baseEmissiveIntensity: 1.24,
+    });
+    this.box(consoleGroup, terminalLineMat, [0.64, 0.024, 0.02], [-0.18, 0.13, 0.12], false);
+    this.box(consoleGroup, terminalLineMat, [0.46, 0.018, 0.02], [-0.27, 0.055, 0.12], false);
+    this.box(consoleGroup, terminalLineMat, [0.54, 0.018, 0.02], [-0.23, -0.02, 0.12], false);
+    const terminalScanMat = this.standardMaterial('#42a68d', {
       roughness: 0.2,
       metalness: 0.1,
       emissive: '#8cf2d5',
       emissiveIntensity: 1.5,
     });
-    this.terminalScanColor = this.terminalScanMat.color.clone();
-    this.terminalScanMesh = this.box(
+    this.terminalScanMats.push({
+      mat: terminalScanMat,
+      baseColor: terminalScanMat.color.clone(),
+      baseEmissiveIntensity: terminalScanMat.emissiveIntensity,
+    });
+    this.terminalScanNode = this.box(
       consoleGroup,
-      this.terminalScanMat,
+      terminalScanMat,
       [0.36, 0.02, 0.022],
       [-0.32, -0.095, 0.122],
       false,
     );
     this.box(consoleGroup, amber, [0.24, 0.024, 0.022], [0.38, -0.26, 0.109], false);
-    this.addGlowAccent(consoleGroup, [0, 0.04, 0.22], '#7ee8c8', 0.25, 0.22, 1.35, 0.22, 0.03, 1.6, 0.4, 'terminal');
+    this.terminalScreenGlow = this.addGlowAccent(consoleGroup, [0, 0.04, 0.22], '#7ee8c8', 0.25, 0.22, 1.35, 0.22, 0.03, 1.6, 0.4, 'terminal');
 
     // Sliding access door, louvred heat sink and paired protective rails.
-    this.box(terminal, frame, [0.84, 0.59, 0.05], [0, 0.62, 0.31]);
-    this.box(terminal, ivory, [0.76, 0.51, 0.04], [0, 0.62, 0.35]);
+    this.box(terminalProc, frame, [0.84, 0.59, 0.05], [0, 0.62, 0.31]);
+    this.box(terminalProc, ivory, [0.76, 0.51, 0.04], [0, 0.62, 0.35]);
     for (let i = 0; i < 5; i++) {
-      this.box(terminal, frame, [0.48, 0.027, 0.028], [-0.05, 0.46 + i * 0.057, 0.375]);
+      this.box(terminalProc, frame, [0.48, 0.027, 0.028], [-0.05, 0.46 + i * 0.057, 0.375]);
     }
-    this.box(terminal, copper, [0.65, 0.06, 0.028], [0, 0.80, 0.375]);
+    this.box(terminalProc, copper, [0.65, 0.06, 0.028], [0, 0.80, 0.375]);
     for (const side of [-1, 1]) {
-      this.box(terminal, ivory, [0.065, 0.67, 0.105], [side * 0.49, 0.6, 0.32]);
+      this.box(terminalProc, ivory, [0.065, 0.67, 0.105], [side * 0.49, 0.6, 0.32]);
       this.box(consoleGroup, frame, [0.32, 0.055, 0.025], [side * 0.39, 0.29, 0.105]);
       this.box(consoleGroup, titanium, [0.08, 0.095, 0.08], [side * 0.68, -0.29, 0.1]);
     }
@@ -371,35 +438,40 @@ export class MarsOutpostScene {
     const dish = this.place('pulseim', -4.5, -6.8, 3.0);
     this.pad(dish, 2.28, 24, '#ffb266');
     this.contactAo(dish, 1.96, 0.085, 0.5);
-    this.box(dish, frame, [2.84, 0.14, 2.0], [0, 0.15, 0.1]);
-    this.box(dish, ivory, [2.74, 0.72, 1.9], [0, 0.54, 0.1]);
-    this.box(dish, titanium, [2.8, 0.1, 1.96], [0, 0.93, 0.1]);
+    const dishProc = this.createProceduralGroup('pulseim', dish);
+    this.box(dishProc, frame, [2.84, 0.14, 2.0], [0, 0.15, 0.1]);
+    this.box(dishProc, ivory, [2.74, 0.72, 1.9], [0, 0.54, 0.1]);
+    this.box(dishProc, titanium, [2.8, 0.1, 1.96], [0, 0.93, 0.1]);
 
     // Centered armored front CRT monitor housing + sloped anti-glare visor + animated amber equalizer bars
-    this.box(dish, frame, [1.34, 0.62, 0.075], [0, 0.56, 1.055]);
-    this.box(dish, titanium, [1.38, 0.052, 0.24], [0, 0.875, 1.13]);
+    this.box(dishProc, frame, [1.34, 0.62, 0.075], [0, 0.56, 1.055]);
+    this.box(dishProc, titanium, [1.38, 0.052, 0.24], [0, 0.875, 1.13]);
     for (const side of [-1, 1]) {
-      this.box(dish, titanium, [0.045, 0.52, 0.16], [side * 0.67, 0.6, 1.11]);
+      this.box(dishProc, titanium, [0.045, 0.52, 0.16], [side * 0.67, 0.6, 1.11]);
       // Side recessed status / vent modules flanking the central monitor
-      this.box(dish, frame, [0.4, 0.4, 0.04], [side * 0.99, 0.56, 1.055]);
-      this.box(dish, titanium, [0.32, 0.12, 0.03], [side * 0.99, 0.67, 1.075]);
-      this.box(dish, amber, [0.12, 0.032, 0.025], [side * 0.99, 0.53, 1.08], false);
-      this.box(dish, copper, [0.28, 0.032, 0.022], [side * 0.99, 0.43, 1.075]);
+      this.box(dishProc, frame, [0.4, 0.4, 0.04], [side * 0.99, 0.56, 1.055]);
+      this.box(dishProc, titanium, [0.32, 0.12, 0.03], [side * 0.99, 0.67, 1.075]);
+      this.box(dishProc, amber, [0.12, 0.032, 0.025], [side * 0.99, 0.53, 1.08], false);
+      this.box(dishProc, copper, [0.28, 0.032, 0.022], [side * 0.99, 0.43, 1.075]);
     }
-    this.box(dish, glass, [1.18, 0.5, 0.032], [0, 0.56, 1.08], false);
-    this.dishBarMat = this.standardMaterial('#b36c33', {
+    this.box(dishProc, glass, [1.18, 0.5, 0.032], [0, 0.56, 1.08], false);
+    const dishBarMat = this.standardMaterial('#b36c33', {
       roughness: 0.22,
       metalness: 0.1,
       emissive: '#ffb266',
       emissiveIntensity: 1.48,
     });
-    this.dishBarColor = this.dishBarMat.color.clone();
+    this.dishBarMats.push({
+      mat: dishBarMat,
+      baseColor: dishBarMat.color.clone(),
+      baseEmissiveIntensity: dishBarMat.emissiveIntensity,
+    });
     for (let i = 0; i < 7; i++) {
       const bx = -0.36 + i * 0.12;
-      const bar = this.box(dish, this.dishBarMat, [0.068, 0.24, 0.018], [bx, 0.56, 1.104], false);
-      this.dishBars.push(bar);
+      const bar = this.box(dishProc, dishBarMat, [0.068, 0.24, 0.018], [bx, 0.56, 1.104], false);
+      this.dishBarNodes.push({ node: bar, baseScaleY: 1 });
     }
-    this.addGlowAccent(dish, [0, 0.56, 1.24], '#ffb266', 0.34, 0.28, 1.52, 0.32, 0.04, 1.8, 0.7, 'pulseim');
+    this.dishScreenGlow = this.addGlowAccent(dishProc, [0, 0.56, 1.24], '#ffb266', 0.34, 0.28, 1.52, 0.32, 0.04, 1.8, 0.7, 'pulseim');
 
     dish.updateMatrixWorld(true);
     const dishCorners: Record<keyof MarsTerminalQuad, THREE.Vector3> = {
@@ -409,20 +481,20 @@ export class MarsOutpostScene {
       bl: dish.localToWorld(new THREE.Vector3(-0.59, 0.31, 1.096)),
     };
     const dishCenter = dish.localToWorld(new THREE.Vector3(0, 0.56, 1.096));
-    this.mesh(dish, new THREE.CylinderGeometry(0.24, 0.48, 1.66, 8), frame, [0, 1.74, 0]);
-    this.mesh(dish, new THREE.CylinderGeometry(0.32, 0.35, 0.14, 12), copper, [0, 2.46, 0]);
+    this.mesh(dishProc, new THREE.CylinderGeometry(0.24, 0.48, 1.66, 8), frame, [0, 1.74, 0]);
+    this.mesh(dishProc, new THREE.CylinderGeometry(0.32, 0.35, 0.14, 12), copper, [0, 2.46, 0]);
 
     for (const side of [-1, 1]) {
-      this.strut(dish, new THREE.Vector3(side * 0.85, 0.97, 0.23),
+      this.strut(dishProc, new THREE.Vector3(side * 0.85, 0.97, 0.23),
         new THREE.Vector3(side * 0.19, 2.15, 0.12), 0.045, 0.074, ivory);
-      this.mesh(dish, new THREE.CylinderGeometry(0.13, 0.13, 0.14, 10), copper, [side * 0.85, 1, 0.23]);
-      this.box(dish, frame, [0.095, 0.79, 2.02], [side * 1.26, 0.55, 0.1]);
+      this.mesh(dishProc, new THREE.CylinderGeometry(0.13, 0.13, 0.14, 10), copper, [side * 0.85, 1, 0.23]);
+      this.box(dishProc, frame, [0.095, 0.79, 2.02], [side * 1.26, 0.55, 0.1]);
     }
     const reflector = new THREE.Group();
     reflector.rotation.set(0.76, 0, -0.26);
     this.dishAzimuth.position.y = 2.54;
     this.dishAzimuth.add(reflector);
-    dish.add(this.dishAzimuth);
+    dishProc.add(this.dishAzimuth);
 
     const profile = [
       [0, 0],
@@ -476,7 +548,7 @@ export class MarsOutpostScene {
     }
     this.mesh(reflector, new THREE.CylinderGeometry(0.075, 0.125, 0.18, 10), frame, [0, 0.89, 0]);
     this.mesh(reflector, new THREE.SphereGeometry(0.115, 12, 10), amber, [0, 0.98, 0], false);
-    this.addGlowAccent(reflector, [0, 1.0, 0], '#ffaa63', 0.42, 0.4, 0.72, 0.36, 0.05, 2.0, 1.1, 'pulseim');
+    this.dishHornGlow = this.addGlowAccent(reflector, [0, 1.0, 0], '#ffaa63', 0.42, 0.4, 0.72, 0.36, 0.05, 2.0, 1.1, 'pulseim');
 
     // Animated expanding 3D radio signal rings when PulseIM is hovered
     for (let i = 0; i < 2; i++) {
@@ -493,6 +565,7 @@ export class MarsOutpostScene {
       );
       const ringMesh = this.mesh(reflector, ringGeo, ringMat, [0, 1.08, 0], false, false);
       ringMesh.visible = false;
+      this.signalRingObjects.add(ringMesh);
       this.signalRings.push({ mesh: ringMesh, material: ringMat, offset: i * 0.5 });
     }
 
@@ -500,21 +573,22 @@ export class MarsOutpostScene {
     const relay = this.place('onegate', 0.9, -2.6, 2.05);
     this.pad(relay, 1.96, 8, '#f4d068');
     this.contactAo(relay, 1.58, 0.085, 0.48);
-    this.box(relay, frame, [2.16, 0.42, 1.46], [0, 0.29, 0]);
-    this.box(relay, titanium, [1.82, 1.24, 1.22], [0, 1.06, 0]);
-    this.box(relay, ivory, [1.92, 0.12, 1.3], [0, 1.72, 0]);
+    const relayProc = this.createProceduralGroup('onegate', relay);
+    this.box(relayProc, frame, [2.16, 0.42, 1.46], [0, 0.29, 0]);
+    this.box(relayProc, titanium, [1.82, 1.24, 1.22], [0, 1.06, 0]);
+    this.box(relayProc, ivory, [1.92, 0.12, 1.3], [0, 1.72, 0]);
     // Side thermal radiator fins on both flanks
     for (const side of [-1, 1]) {
-      this.box(relay, copper, [0.06, 0.92, 0.14], [side * 0.94, 1.06, -0.24]);
-      this.box(relay, copper, [0.06, 0.92, 0.14], [side * 0.94, 1.06, 0.24]);
+      this.box(relayProc, copper, [0.06, 0.92, 0.14], [side * 0.94, 1.06, -0.24]);
+      this.box(relayProc, copper, [0.06, 0.92, 0.14], [side * 0.94, 1.06, 0.24]);
       for (let fin = 0; fin < 4; fin++) {
-        this.box(relay, frame, [0.16, 0.06, 0.86], [side * 0.99, 0.74 + fin * 0.22, 0]);
+        this.box(relayProc, frame, [0.16, 0.06, 0.86], [side * 0.99, 0.74 + fin * 0.22, 0]);
       }
     }
     // Recessed dark gateway display + visor + 3 sequentially pulsing gold bars
-    this.box(relay, frame, [1.62, 0.78, 0.06], [0, 1.08, 0.61]);
-    this.box(relay, titanium, [1.66, 0.052, 0.18], [0, 1.48, 0.67]);
-    this.box(relay, glass, [1.48, 0.64, 0.04], [0, 1.08, 0.635], false);
+    this.box(relayProc, frame, [1.62, 0.78, 0.06], [0, 1.08, 0.61]);
+    this.box(relayProc, titanium, [1.66, 0.052, 0.18], [0, 1.48, 0.67]);
+    this.box(relayProc, glass, [1.48, 0.64, 0.04], [0, 1.08, 0.635], false);
     for (let index = 0; index < 3; index++) {
       const light = this.standardMaterial('#947c32', {
         roughness: 0.22,
@@ -522,10 +596,10 @@ export class MarsOutpostScene {
         emissive: '#f4d068',
         emissiveIntensity: 0.62,
       });
-      this.relayLights.push(light);
-      this.box(relay, light, [0.26, 0.064, 0.044], [0.44 - index * 0.44, 1.08, 0.665], false);
+      this.relayLightMats.push(light);
+      this.box(relayProc, light, [0.26, 0.064, 0.044], [0.44 - index * 0.44, 1.08, 0.665], false);
     }
-    this.addGlowAccent(relay, [0, 1.08, 0.78], '#f4d068', 0.26, 0.24, 1.2, 0.26, 0.04, 1.8, 0.3, 'onegate');
+    this.relayScreenGlow = this.addGlowAccent(relayProc, [0, 1.08, 0.78], '#f4d068', 0.26, 0.24, 1.2, 0.26, 0.04, 1.8, 0.3, 'onegate');
     relay.updateMatrixWorld(true);
     const relayCorners: Record<keyof MarsTerminalQuad, THREE.Vector3> = {
       tl: relay.localToWorld(new THREE.Vector3(-0.74, 1.4, 0.655)),
@@ -535,47 +609,49 @@ export class MarsOutpostScene {
     };
     const relayCenter = relay.localToWorld(new THREE.Vector3(0, 1.08, 0.655));
     // Tall mast + crossbars + elevated glowing gold beacon (center y=2.68, top y=2.76)
-    this.mesh(relay, new THREE.CylinderGeometry(0.12, 0.15, 0.1, 8), frame, [0.62, 1.81, -0.28]);
-    this.mesh(relay, new THREE.CylinderGeometry(0.036, 0.066, 0.86, 8), ivory, [0.62, 2.25, -0.28]);
-    this.box(relay, titanium, [0.38, 0.022, 0.022], [0.62, 2.34, -0.28]);
-    this.box(relay, titanium, [0.24, 0.02, 0.02], [0.62, 2.5, -0.28]);
-    this.mesh(relay, new THREE.SphereGeometry(0.08, 12, 10), gold, [0.62, 2.68, -0.28], false);
-    this.addGlowAccent(relay, [0.62, 2.68, -0.28], '#f4d068', 0.52, 0.34, 0.56, 0.26, 0.08, 2.4, 2.1, 'onegate');
+    this.mesh(relayProc, new THREE.CylinderGeometry(0.12, 0.15, 0.1, 8), frame, [0.62, 1.81, -0.28]);
+    this.mesh(relayProc, new THREE.CylinderGeometry(0.036, 0.066, 0.86, 8), ivory, [0.62, 2.25, -0.28]);
+    this.box(relayProc, titanium, [0.38, 0.022, 0.022], [0.62, 2.34, -0.28]);
+    this.box(relayProc, titanium, [0.24, 0.02, 0.02], [0.62, 2.5, -0.28]);
+    this.mesh(relayProc, new THREE.SphereGeometry(0.08, 12, 10), gold, [0.62, 2.68, -0.28], false);
+    this.relayBeaconGlow = this.addGlowAccent(relayProc, [0.62, 2.68, -0.28], '#f4d068', 0.52, 0.34, 0.56, 0.26, 0.08, 2.4, 2.1, 'onegate');
 
     // Relay mast truss and hard-mounted service rack.
-    this.box(relay, frame, [0.84, 0.23, 0.68], [-0.36, 1.88, -0.08]);
+    this.box(relayProc, frame, [0.84, 0.23, 0.68], [-0.36, 1.88, -0.08]);
     for (let i = 0; i < 5; i++) {
-      this.box(relay, titanium, [0.07, 0.27, 0.72], [-0.69 + 0.16 * i, 1.9, -0.08]);
+      this.box(relayProc, titanium, [0.07, 0.27, 0.72], [-0.69 + 0.16 * i, 1.9, -0.08]);
     }
     for (const side of [-1, 1]) {
-      this.strut(relay, new THREE.Vector3(0.62 + side * 0.26, 1.77, -0.28),
+      this.strut(relayProc, new THREE.Vector3(0.62 + side * 0.26, 1.77, -0.28),
         new THREE.Vector3(0.62, 2.39, -0.28), 0.013, 0.028, copper);
-      this.box(relay, ivory, [0.13, 0.42, 0.08], [side * 0.86, 0.31, 0.73]);
+      this.box(relayProc, ivory, [0.13, 0.42, 0.08], [side * 0.86, 0.31, 0.73]);
     }
 
     // 4. ComplianceAgent — Analysis station
     const lab = this.place('complianceagent', 6.3, -6.3, 1.78);
     this.pad(lab, 2.18, 8, '#64e2f0');
     this.contactAo(lab, 1.84, 0.085, 0.5);
-    this.box(lab, frame, [2.76, 0.16, 1.44], [0, 0.16, 0]);
-    this.box(lab, ivory, [2.66, 1.56, 1.32], [0, 0.98, 0]);
-    this.box(lab, titanium, [2.78, 0.18, 1.46], [0, 1.8, 0]);
+    const labProc = this.createProceduralGroup('complianceagent', lab);
+    this.box(labProc, frame, [2.76, 0.16, 1.44], [0, 0.16, 0]);
+    this.box(labProc, ivory, [2.66, 1.56, 1.32], [0, 0.98, 0]);
+    this.box(labProc, titanium, [2.78, 0.18, 1.46], [0, 1.8, 0]);
     // Roof hemispherical sensor dome + compact antenna mast
-    this.mesh(lab, new THREE.CylinderGeometry(0.36, 0.38, 0.08, 16), frame, [-0.54, 1.92, -0.06]);
+    this.mesh(labProc, new THREE.CylinderGeometry(0.36, 0.38, 0.08, 16), frame, [-0.54, 1.92, -0.06]);
     this.mesh(
-      lab,
+      labProc,
       new THREE.SphereGeometry(0.31, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2),
       ivory,
       [-0.54, 1.95, -0.06],
     );
-    this.mesh(lab, new THREE.CylinderGeometry(0.02, 0.032, 0.38, 8), titanium, [0.76, 2.08, -0.26]);
-    this.labBeaconMat = this.trackMaterial(cyan.clone());
-    this.mesh(lab, new THREE.SphereGeometry(0.042, 8, 6), this.labBeaconMat, [0.76, 2.28, -0.26], false);
-    this.addGlowAccent(lab, [0.76, 2.28, -0.26], '#7ee8f2', 0.14, 0.35, 0.36, 0.27, 0.02, 1.8, 0.5, 'complianceagent');
+    this.mesh(labProc, new THREE.CylinderGeometry(0.02, 0.032, 0.38, 8), titanium, [0.76, 2.08, -0.26]);
+    const labBeaconMat = this.trackMaterial(cyan.clone());
+    this.labBeaconMats.push(labBeaconMat);
+    this.mesh(labProc, new THREE.SphereGeometry(0.042, 8, 6), labBeaconMat, [0.76, 2.28, -0.26], false);
+    this.labBeaconGlow = this.addGlowAccent(labProc, [0.76, 2.28, -0.26], '#7ee8f2', 0.14, 0.35, 0.36, 0.27, 0.02, 1.8, 0.5, 'complianceagent');
     // Recessed analytical viewport window + 3 glowing cyan bars + spill glow
-    this.box(lab, frame, [1.62, 0.84, 0.06], [-0.34, 1.06, 0.65]);
-    this.box(lab, titanium, [1.66, 0.055, 0.16], [-0.34, 1.49, 0.7]);
-    this.box(lab, glass, [1.48, 0.7, 0.04], [-0.34, 1.06, 0.675], false);
+    this.box(labProc, frame, [1.62, 0.84, 0.06], [-0.34, 1.06, 0.65]);
+    this.box(labProc, titanium, [1.66, 0.055, 0.16], [-0.34, 1.49, 0.7]);
+    this.box(labProc, glass, [1.48, 0.7, 0.04], [-0.34, 1.06, 0.675], false);
     for (let index = 0; index < 3; index++) {
       const barMat = this.standardMaterial('#3c8490', {
         roughness: 0.22,
@@ -583,35 +659,35 @@ export class MarsOutpostScene {
         emissive: '#64e2f0',
         emissiveIntensity: 1.2,
       });
-      this.labBars.push(barMat);
-      this.box(lab, barMat, [0.92 - index * 0.17, 0.034, 0.028], [-0.41, 1.24 - index * 0.17, 0.704], false);
+      this.labBarMats.push(barMat);
+      this.box(labProc, barMat, [0.92 - index * 0.17, 0.034, 0.028], [-0.41, 1.24 - index * 0.17, 0.704], false);
     }
-    this.addGlowAccent(lab, [-0.34, 1.06, 0.82], '#66e4f2', 0.25, 0.26, 1.26, 0.26, 0.04, 1.7, 0.9, 'complianceagent');
+    this.labScreenGlow = this.addGlowAccent(labProc, [-0.34, 1.06, 0.82], '#66e4f2', 0.25, 0.26, 1.26, 0.26, 0.04, 1.7, 0.9, 'complianceagent');
     // Compact right airlock panel + tiny warm airlock status pip
-    this.box(lab, frame, [0.56, 1.04, 0.05], [0.84, 0.76, 0.66]);
-    this.box(lab, titanium, [0.44, 0.92, 0.035], [0.84, 0.76, 0.68]);
-    this.box(lab, amber, [0.06, 0.06, 0.04], [0.68, 1.1, 0.7], false);
-    this.addGlowAccent(lab, [0.68, 1.1, 0.74], '#ffaa5e', 0.34, 0.2, 0.24, 0.12, 0.05, 1.5, 2.7, 'complianceagent');
+    this.box(labProc, frame, [0.56, 1.04, 0.05], [0.84, 0.76, 0.66]);
+    this.box(labProc, titanium, [0.44, 0.92, 0.035], [0.84, 0.76, 0.68]);
+    this.box(labProc, amber, [0.06, 0.06, 0.04], [0.68, 1.1, 0.7], false);
+    this.labAirlockGlow = this.addGlowAccent(labProc, [0.68, 1.1, 0.74], '#ffaa5e', 0.34, 0.2, 0.24, 0.12, 0.05, 1.5, 2.7, 'complianceagent');
     // Side cryo/power cylinder with metallic copper collar bands + feed pipe
-    this.mesh(lab, new THREE.CylinderGeometry(0.28, 0.3, 1.3, 14), frame, [1.48, 0.78, -0.1]);
+    this.mesh(labProc, new THREE.CylinderGeometry(0.28, 0.3, 1.3, 14), frame, [1.48, 0.78, -0.1]);
     this.mesh(
-      lab,
+      labProc,
       new THREE.SphereGeometry(0.28, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2),
       titanium,
       [1.48, 1.42, -0.1],
     );
     for (const collarY of [0.5, 1.14]) {
-      this.mesh(lab, new THREE.CylinderGeometry(0.305, 0.305, 0.08, 14), copper, [1.48, collarY, -0.1]);
+      this.mesh(labProc, new THREE.CylinderGeometry(0.305, 0.305, 0.08, 14), copper, [1.48, collarY, -0.1]);
     }
-    const manifold = this.mesh(lab, new THREE.CylinderGeometry(0.055, 0.055, 0.28, 8), copper, [1.34, 0.94, -0.1]);
+    const manifold = this.mesh(labProc, new THREE.CylinderGeometry(0.055, 0.055, 0.28, 8), copper, [1.34, 0.94, -0.1]);
     manifold.rotation.z = Math.PI / 2;
 
-    this.box(lab, frame, [0.82, 0.12, 0.4], [0.84, 0.2, 0.86]);
-    this.box(lab, titanium, [0.88, 0.065, 0.24], [0.84, 0.12, 1.14]);
-    this.box(lab, glass, [0.26, 0.23, 0.04], [0.84, 0.95, 0.7]);
-    this.box(lab, copper, [1.54, 0.095, 0.042], [-0.37, 0.46, 0.67]);
+    this.box(labProc, frame, [0.82, 0.12, 0.4], [0.84, 0.2, 0.86]);
+    this.box(labProc, titanium, [0.88, 0.065, 0.24], [0.84, 0.12, 1.14]);
+    this.box(labProc, glass, [0.26, 0.23, 0.04], [0.84, 0.95, 0.7]);
+    this.box(labProc, copper, [1.54, 0.095, 0.042], [-0.37, 0.46, 0.67]);
     for (const x of [-1.29, 0.46, 1.28]) {
-      this.box(lab, titanium, [0.085, 1.55, 0.085], [x, 0.98, 0.68]);
+      this.box(labProc, titanium, [0.085, 1.55, 0.085], [x, 0.98, 0.68]);
     }
     lab.updateMatrixWorld(true);
     const labCorners: Record<keyof MarsTerminalQuad, THREE.Vector3> = {
@@ -675,19 +751,15 @@ export class MarsOutpostScene {
     };
 
     // World-space bounding boxes (inflated for camera clearance) so cross-station camera glides never clip towers
-    const addObstacle = (id: MarsScreenStationId, group: THREE.Group, padXZ: number, padTop: number) => {
-      const box = new THREE.Box3().setFromObject(group);
-      box.min.x -= padXZ;
-      box.max.x += padXZ;
-      box.min.z -= padXZ;
-      box.max.z += padXZ;
-      box.max.y += padTop;
+    const addObstacle = (id: MarsScreenStationId, group: THREE.Group) => {
+      const { padXZ, padTop } = OBSTACLE_PADDING[id];
+      const box = this.computeStationObstacleBox(group, padXZ, padTop);
       this.stationObstacles.push({ id, box });
     };
-    addObstacle('terminal', terminal, 0.75, 0.6);
-    addObstacle('pulseim', dish, 0.9, 0.75);
-    addObstacle('onegate', relay, 1.05, 0.95);
-    addObstacle('complianceagent', lab, 0.9, 0.75);
+    addObstacle('terminal', terminal);
+    addObstacle('pulseim', dish);
+    addObstacle('onegate', relay);
+    addObstacle('complianceagent', lab);
     // Twin photovoltaic wings on a low rack west of the dish.
     const solarRack = new THREE.Group();
     solarRack.position.set(-10.6, this.heightAt(-10.6, -9.8), -9.8);
@@ -722,35 +794,38 @@ export class MarsOutpostScene {
     this.pad(ship, 2.82, 24, '#ff9c54');
     this.contactAo(ship, 2.1, 0.085, 0.42);
     ship.rotation.y = -0.86;
+    const shipProc = this.createProceduralGroup('shuttle', ship);
     // Crisp beveled hexagonal lander hull + tapered aerodynamic nose fairing
-    const hull = this.mesh(ship, new THREE.CylinderGeometry(0.64, 0.98, 2.52, 6), ivory, [0, 1.36, 0]);
+    const hull = this.mesh(shipProc, new THREE.CylinderGeometry(0.64, 0.98, 2.52, 6), ivory, [0, 1.36, 0]);
     hull.rotation.x = Math.PI / 2;
-    const nose = this.mesh(ship, new THREE.CylinderGeometry(0.24, 0.64, 0.78, 6), ivory, [0, 1.36, 1.65]);
+    const nose = this.mesh(shipProc, new THREE.CylinderGeometry(0.24, 0.64, 0.78, 6), ivory, [0, 1.36, 1.65]);
     nose.rotation.x = Math.PI / 2;
-    const noseCap = this.mesh(ship, new THREE.CylinderGeometry(0.11, 0.24, 0.16, 6), titanium, [0, 1.36, 2.11]);
+    const noseCap = this.mesh(shipProc, new THREE.CylinderGeometry(0.11, 0.24, 0.16, 6), titanium, [0, 1.36, 2.11]);
     noseCap.rotation.x = Math.PI / 2;
-    const noseCollar = this.mesh(ship, new THREE.TorusGeometry(0.65, 0.028, 6, 6), copper, [0, 1.36, 1.26], false);
+    const noseCollar = this.mesh(shipProc, new THREE.TorusGeometry(0.65, 0.028, 6, 6), copper, [0, 1.36, 1.26], false);
     noseCollar.rotation.z = Math.PI / 6;
     // Dorsal spine & compact vertical stabilizer
-    this.box(ship, titanium, [0.24, 0.18, 1.42], [0, 2.0, -0.58]);
-    this.box(ship, titanium, [0.1, 0.52, 0.68], [0, 2.16, -1.04]);
+    this.box(shipProc, titanium, [0.24, 0.18, 1.42], [0, 2.0, -0.58]);
+    this.box(shipProc, titanium, [0.1, 0.52, 0.68], [0, 2.16, -1.04]);
     // Glossy obsidian wrap cockpit canopy
-    const canopy = this.mesh(ship, new THREE.SphereGeometry(0.58, 18, 12), glass, [0, 1.76, 0.64]);
+    const canopy = this.mesh(shipProc, new THREE.SphereGeometry(0.58, 18, 12), glass, [0, 1.76, 0.64]);
     canopy.scale.set(0.84, 0.44, 1.22);
     for (const side of [-1, 1]) {
-      const nacelle = this.mesh(ship, new THREE.CylinderGeometry(0.17, 0.24, 1.32, 10), titanium, [side * 1.21, 1.27, -0.39]);
+      const nacelle = this.mesh(shipProc, new THREE.CylinderGeometry(0.17, 0.24, 1.32, 10), titanium, [side * 1.21, 1.27, -0.39]);
       nacelle.rotation.x = Math.PI / 2;
-      this.mesh(ship, new THREE.TorusGeometry(0.17, 0.04, 6, 12), copper, [side * 1.21, 1.27, 0.27]);
-      this.mesh(ship, new THREE.CircleGeometry(0.148, 12), frame, [side * 1.21, 1.27, 0.28]);
-      this.box(ship, amber, [0.06, 0.05, 0.19], [side * 1.46, 1.2, -0.36], false);
+      this.mesh(shipProc, new THREE.TorusGeometry(0.17, 0.04, 6, 12), copper, [side * 1.21, 1.27, 0.27]);
+      this.mesh(shipProc, new THREE.CircleGeometry(0.148, 12), frame, [side * 1.21, 1.27, 0.28]);
+      this.box(shipProc, amber, [0.06, 0.05, 0.19], [side * 1.46, 1.2, -0.36], false);
     }
     // Wing pods, articulated landing legs, wide footpads & warm-amber running lights
+    let navLeftGlow: THREE.Sprite | null = null;
+    let navRightGlow: THREE.Sprite | null = null;
     for (const side of [-1, 1]) {
-      this.box(ship, titanium, [1.04, 0.17, 1.38], [side * 0.94, 1.16, -0.3]);
-      this.box(ship, frame, [0.96, 0.09, 0.2], [side * 0.94, 1.15, 0.39]);
+      this.box(shipProc, titanium, [1.04, 0.17, 1.38], [side * 0.94, 1.16, -0.3]);
+      this.box(shipProc, frame, [0.96, 0.09, 0.2], [side * 0.94, 1.15, 0.39]);
       // Main articulated landing leg + hydraulic diagonal brace + wide footpad resting cleanly on pad deck (y=0.082)
       this.strut(
-        ship,
+        shipProc,
         new THREE.Vector3(side * 1.19, 0.16, -0.22),
         new THREE.Vector3(side * 0.92, 1.1, -0.22),
         0.052,
@@ -759,7 +834,7 @@ export class MarsOutpostScene {
         8,
       );
       this.strut(
-        ship,
+        shipProc,
         new THREE.Vector3(side * 1.07, 0.44, -0.22),
         new THREE.Vector3(side * 0.56, 0.96, -0.22),
         0.028,
@@ -767,11 +842,11 @@ export class MarsOutpostScene {
         titanium,
         6,
       );
-      this.mesh(ship, new THREE.CylinderGeometry(0.24, 0.3, 0.09, 6), frame, [side * 1.19, 0.125, -0.22]);
+      this.mesh(shipProc, new THREE.CylinderGeometry(0.24, 0.3, 0.09, 6), frame, [side * 1.19, 0.125, -0.22]);
       // Warm amber side running light + subtle halo
-      this.box(ship, amber, [0.16, 0.1, 0.07], [side * 0.75, 1.47, 0.6], false);
-      this.addGlowAccent(
-        ship,
+      this.box(shipProc, amber, [0.16, 0.1, 0.07], [side * 0.75, 1.47, 0.6], false);
+      const navGlow = this.addGlowAccent(
+        shipProc,
         [side * 0.82, 1.47, 0.66],
         '#ffa85c',
         0.34,
@@ -783,10 +858,14 @@ export class MarsOutpostScene {
         side > 0 ? 0.5 : 1.9,
         'shuttle',
       );
+      if (side < 0) navLeftGlow = navGlow;
+      else navRightGlow = navGlow;
     }
+    this.shuttleNavLeftGlow = navLeftGlow!;
+    this.shuttleNavRightGlow = navRightGlow!;
     // Forward nose landing strut + compact front footpad resting flush on pad deck
     this.strut(
-      ship,
+      shipProc,
       new THREE.Vector3(0, 0.15, 1.24),
       new THREE.Vector3(0, 0.92, 1.02),
       0.042,
@@ -794,26 +873,27 @@ export class MarsOutpostScene {
       frame,
       8,
     );
-    this.mesh(ship, new THREE.CylinderGeometry(0.18, 0.23, 0.08, 6), frame, [0, 0.12, 1.24]);
+    this.mesh(shipProc, new THREE.CylinderGeometry(0.18, 0.23, 0.08, 6), frame, [0, 0.12, 1.24]);
     // Aft engine bell nozzle + warm idle thruster glow (brightens smoothly when shuttle is hovered)
-    const nozzle = this.mesh(ship, new THREE.CylinderGeometry(0.36, 0.54, 0.52, 14), frame, [0, 1.28, -1.46]);
+    const nozzle = this.mesh(shipProc, new THREE.CylinderGeometry(0.36, 0.54, 0.52, 14), frame, [0, 1.28, -1.46]);
     nozzle.rotation.x = Math.PI / 2;
-    this.shuttleThrusterMat = this.standardMaterial('#8d4522', {
+    const shuttleThrusterMat = this.standardMaterial('#8d4522', {
       roughness: 0.2,
       metalness: 0.1,
       emissive: '#ff8a3d',
       emissiveIntensity: 0.95,
     });
+    this.shuttleThrusterMats.push(shuttleThrusterMat);
     const thrusterCore = this.mesh(
-      ship,
+      shipProc,
       new THREE.CircleGeometry(0.38, 16),
-      this.shuttleThrusterMat,
+      shuttleThrusterMat,
       [0, 1.28, -1.68],
       false,
       false,
     );
     thrusterCore.rotation.y = Math.PI;
-    this.addGlowAccent(ship, [0, 1.28, -1.82], '#ff9547', 0.34, 0.54, 0.96, 0.72, 0.06, 3.2, 0.2, 'shuttle');
+    this.shuttleThrusterGlow = this.addGlowAccent(shipProc, [0, 1.28, -1.82], '#ff9547', 0.34, 0.54, 0.96, 0.72, 0.06, 3.2, 0.2, 'shuttle');
 
     // Atmospheric drifting dust veils & touchdown dust puffs (soft low-opacity veils, zero harsh stripes)
     this.windDust = WIND_VEILS.map((lane) => this.addDust(lane.tint));
@@ -869,6 +949,397 @@ export class MarsOutpostScene {
     this.dustMotesPoints = new THREE.Points(this.dustMotesGeometry, this.dustMotesMaterial);
     this.dustMotesPoints.frustumCulled = false;
     this.scene.add(this.dustMotesPoints);
+
+    // Concurrently lazy-load Blender-authored GLBs; procedural silhouettes remain active until each asset arrives.
+    this.startLazyModelLoads();
+  }
+
+  private createProceduralGroup(id: MarsTargetId, stationGroup: THREE.Group): THREE.Group {
+    const proceduralGroup = new THREE.Group();
+    proceduralGroup.name = `procedural_${id}`;
+    stationGroup.add(proceduralGroup);
+    this.stations.set(id, { id, group: stationGroup, proceduralGroup, modelGroup: null });
+    return proceduralGroup;
+  }
+
+  private computeStationObstacleBox(group: THREE.Group, padXZ: number, padTop: number): THREE.Box3 {
+    group.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    const tmpBox = new THREE.Box3();
+    const walk = (node: THREE.Object3D) => {
+      if (!node.visible || node instanceof THREE.Sprite || this.signalRingObjects.has(node)) return;
+      if (node instanceof THREE.Mesh && node.geometry) {
+        if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+        if (node.geometry.boundingBox) {
+          tmpBox.copy(node.geometry.boundingBox).applyMatrix4(node.matrixWorld);
+          box.union(tmpBox);
+        }
+      }
+      for (const child of node.children) walk(child);
+    };
+    walk(group);
+    if (!box.isEmpty()) {
+      box.min.x -= padXZ;
+      box.max.x += padXZ;
+      box.min.z -= padXZ;
+      box.max.z += padXZ;
+      box.max.y += padTop;
+    }
+    return box;
+  }
+
+  private refreshStationObstacle(id: MarsScreenStationId): void {
+    const station = this.stations.get(id);
+    const obstacle = this.stationObstacles.find((entry) => entry.id === id);
+    if (!station || !obstacle) return;
+    const { padXZ, padTop } = OBSTACLE_PADDING[id];
+    const nextBox = this.computeStationObstacleBox(station.group, padXZ, padTop);
+    if (!nextBox.isEmpty()) obstacle.box.copy(nextBox);
+  }
+
+  private startLazyModelLoads(): void {
+    if (shouldUseProceduralMarsModels()) return;
+    for (const id of MARS_MODEL_IDS) {
+      void loadMarsStationModel(id, { signal: this.modelAbort.signal })
+        .then((model) => {
+          if (!model) return;
+          if (this.disposed || this.modelAbort.signal.aborted) {
+            disposeObjectResources(model);
+            return;
+          }
+          this.attachStationModel(id, model);
+        })
+        .catch((error) => {
+          console.warn(`[marsModels] Unexpected error binding ${id}.glb; keeping procedural fallback.`, error);
+        });
+    }
+  }
+
+  private isNonShadowNode(node: THREE.Object3D): boolean {
+    let cursor: THREE.Object3D | null = node;
+    while (cursor) {
+      if (cursor.name === 'anim_dish_azimuth') return false;
+      if (ANIM_LEAF_NODE_RE.test(cursor.name)) return true;
+      cursor = cursor.parent;
+    }
+    return false;
+  }
+
+  private calibrateGlbMaterial(material: THREE.Material): void {
+    if (!(material instanceof THREE.MeshStandardMaterial)) return;
+    // Match the procedural scene PMREM response and ACES Filmic tone mapping.
+    material.envMapIntensity = 1.0;
+    material.toneMapped = true;
+    const name = material.name || '';
+    if (/^dish_metal/i.test(name)) {
+      material.side = THREE.DoubleSide;
+    }
+    const emissiveLum = material.emissive.r + material.emissive.g + material.emissive.b;
+    if (/^glass/i.test(name)) {
+      if (emissiveLum > 0.005) {
+        // Blender premultiplies emission strengths < 1.0 into emissiveFactor without the extension, so allow up to 1.0 here.
+        material.emissiveIntensity = THREE.MathUtils.clamp(material.emissiveIntensity, 0.35, 1.0);
+      }
+    } else if (INDICATOR_MAT_RE.test(name) || emissiveLum > 0.02) {
+      if (emissiveLum > 0.005) {
+        material.emissiveIntensity = THREE.MathUtils.clamp(material.emissiveIntensity, 0.85, 1.85);
+      }
+    }
+  }
+
+  private prepareGlbMeshes(model: THREE.Group): void {
+    model.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(object.material) ? object.material : [object.material];
+      let skipCast = this.isNonShadowNode(object);
+      let skipReceive = skipCast;
+      for (const mat of mats) {
+        this.calibrateGlbMaterial(mat);
+        const matName = mat.name || '';
+        const isGlass = GLASS_MAT_RE.test(matName);
+        const isTransparent = mat.transparent && mat.opacity < 0.99;
+        const isIndicator = INDICATOR_MAT_RE.test(matName);
+        const isEmissive =
+          !isGlass &&
+          mat instanceof THREE.MeshStandardMaterial &&
+          mat.emissiveIntensity > 0.25 &&
+          mat.emissive.r + mat.emissive.g + mat.emissive.b > 0.05;
+        if (isGlass) {
+          // Glass never casts shadows onto bays behind it, while receiving soft visor/brow shadows on CRT faces.
+          skipCast = true;
+        } else if (isIndicator || isTransparent || isEmissive) {
+          skipCast = true;
+          skipReceive = true;
+        }
+      }
+      object.castShadow = !skipCast;
+      object.receiveShadow = !skipReceive;
+    });
+  }
+
+  private cloneNodeStandardMaterials(node: THREE.Object3D): THREE.MeshStandardMaterial[] {
+    const clonedMap = new Map<THREE.Material, THREE.Material>();
+    const results: THREE.MeshStandardMaterial[] = [];
+
+    const cloneOne = (mat: THREE.Material): THREE.Material => {
+      const existing = clonedMap.get(mat);
+      if (existing) return existing;
+      const copy = mat.clone();
+      this.calibrateGlbMaterial(copy);
+      this.trackMaterial(copy);
+      clonedMap.set(mat, copy);
+      if (copy instanceof THREE.MeshStandardMaterial) results.push(copy);
+      return copy;
+    };
+
+    node.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      if (Array.isArray(object.material)) {
+        object.material = object.material.map(cloneOne);
+      } else if (object.material instanceof THREE.Material) {
+        object.material = cloneOne(object.material);
+      }
+    });
+
+    return results;
+  }
+
+  private toEmissiveEntries(materials: THREE.MeshStandardMaterial[]): EmissiveMatEntry[] {
+    return materials.map((mat) => ({
+      mat,
+      baseColor: mat.color.clone(),
+      baseEmissiveIntensity: mat.emissiveIntensity,
+    }));
+  }
+
+  private reparentGlowToSocket(
+    sprite: THREE.Sprite,
+    target: THREE.Object3D | undefined,
+    fallbackParent: THREE.Object3D,
+  ): void {
+    if (target) {
+      target.add(sprite);
+      sprite.position.set(0, 0, 0);
+    } else {
+      // Preserve world-space position when a named socket/glow empty is omitted.
+      fallbackParent.attach(sprite);
+    }
+  }
+
+  private updateAnchorFromModel(id: MarsTargetId, model: THREE.Group): void {
+    const anchorNode = model.getObjectByName(`anchor_${id}`);
+    if (!anchorNode) return;
+    const target = this.anchors.get(id) ?? new THREE.Vector3();
+    anchorNode.getWorldPosition(target);
+    this.anchors.set(id, target);
+  }
+
+  private updateScreenCornersFromModel(id: MarsScreenStationId, model: THREE.Group): void {
+    const tlNode = model.getObjectByName(`screen_${id}_tl`);
+    const trNode = model.getObjectByName(`screen_${id}_tr`);
+    const brNode = model.getObjectByName(`screen_${id}_br`);
+    const blNode = model.getObjectByName(`screen_${id}_bl`);
+    if (!tlNode || !trNode || !brNode || !blNode) {
+      console.warn(`[marsModels] ${id}.glb is missing one or more screen_${id}_* corner nodes; keeping procedural screen quad.`);
+      return;
+    }
+
+    const rig = this.stationScreens[id];
+    tlNode.getWorldPosition(rig.corners.tl);
+    trNode.getWorldPosition(rig.corners.tr);
+    brNode.getWorldPosition(rig.corners.br);
+    blNode.getWorldPosition(rig.corners.bl);
+    rig.center
+      .copy(rig.corners.tl)
+      .add(rig.corners.tr)
+      .add(rig.corners.br)
+      .add(rig.corners.bl)
+      .multiplyScalar(0.25);
+    const width = rig.corners.tl.distanceTo(rig.corners.tr);
+    if (Number.isFinite(width) && width > 0.1) {
+      rig.screenWidth = width;
+    }
+  }
+
+  private attachStationModel(id: MarsTargetId, model: THREE.Group): void {
+    const station = this.stations.get(id);
+    if (!station || station.modelGroup) {
+      disposeObjectResources(model);
+      return;
+    }
+
+    const resources = collectModelResources(model);
+    for (const geometry of resources.geometries) this.geometries.add(geometry);
+    for (const material of resources.materials) this.materials.add(material);
+    for (const texture of resources.textures) this.textures.add(texture);
+
+    this.prepareGlbMeshes(model);
+
+    // Mount directly on the sintered pad deck surface before reading world-space anchors/corners.
+    model.position.set(0, PAD_DECK_Y, 0);
+    station.group.add(model);
+    station.modelGroup = model;
+    station.group.updateMatrixWorld(true);
+
+    this.updateAnchorFromModel(id, model);
+    if (id !== 'shuttle') {
+      this.updateScreenCornersFromModel(id, model);
+    }
+
+    // Bind per-station animated parts and reparent additive glow sprites/signal rings before hiding procedural geometry.
+    if (id === 'terminal') {
+      const scanNode = model.getObjectByName('anim_terminal_scan');
+      if (scanNode) {
+        this.terminalScanNode = scanNode;
+        this.terminalScanBaseX = scanNode.position.x;
+        const cloned = this.cloneNodeStandardMaterials(scanNode);
+        if (cloned.length > 0) this.terminalScanMats = this.toEmissiveEntries(cloned);
+      }
+
+      const lineMats: THREE.MeshStandardMaterial[] = [];
+      for (let i = 0; i < 3; i++) {
+        const lineNode = model.getObjectByName(`anim_terminal_line_${i}`);
+        if (lineNode) lineMats.push(...this.cloneNodeStandardMaterials(lineNode));
+      }
+      if (lineMats.length > 0) this.terminalLineMats = this.toEmissiveEntries(lineMats);
+
+      this.reparentGlowToSocket(
+        this.terminalScreenGlow,
+        model.getObjectByName('glow_terminal_screen'),
+        station.group,
+      );
+    } else if (id === 'pulseim') {
+      const azimuthNode = model.getObjectByName('anim_dish_azimuth');
+      if (azimuthNode) {
+        this.dishAzimuth = azimuthNode;
+      }
+
+      const nextBarNodes: DishBarNode[] = [];
+      const nextBarMats: THREE.MeshStandardMaterial[] = [];
+      for (let i = 0; i < 7; i++) {
+        const barNode = model.getObjectByName(`anim_dish_bar_${i}`);
+        if (!barNode) continue;
+        nextBarNodes.push({ node: barNode, baseScaleY: barNode.scale.y || 1 });
+        nextBarMats.push(...this.cloneNodeStandardMaterials(barNode));
+      }
+      if (nextBarNodes.length > 0) this.dishBarNodes = nextBarNodes;
+      if (nextBarMats.length > 0) this.dishBarMats = this.toEmissiveEntries(nextBarMats);
+
+      this.reparentGlowToSocket(
+        this.dishScreenGlow,
+        model.getObjectByName('glow_pulseim_screen'),
+        station.group,
+      );
+      this.reparentGlowToSocket(
+        this.dishHornGlow,
+        model.getObjectByName('socket_dish_horn'),
+        azimuthNode ?? station.group,
+      );
+
+      const ringOrigin = model.getObjectByName('socket_dish_ring_origin');
+      const tiltGroup = model.getObjectByName('dish_reflector_tilt');
+      if (ringOrigin) {
+        for (const ring of this.signalRings) {
+          ringOrigin.add(ring.mesh);
+          ring.mesh.position.set(0, 0, 0);
+        }
+        this.signalRingBaseY = 0;
+      } else if (tiltGroup) {
+        for (const ring of this.signalRings) {
+          tiltGroup.add(ring.mesh);
+          ring.mesh.position.set(0, 1.06, 0);
+        }
+        this.signalRingBaseY = 1.06;
+      } else {
+        for (const ring of this.signalRings) {
+          (azimuthNode ?? station.group).attach(ring.mesh);
+        }
+        this.signalRingBaseY = 1.06;
+      }
+    } else if (id === 'onegate') {
+      const nextRelayMats: THREE.MeshStandardMaterial[] = [];
+      for (let i = 0; i < 3; i++) {
+        const barNode = model.getObjectByName(`anim_relay_bar_${i}`);
+        if (!barNode) continue;
+        const cloned = this.cloneNodeStandardMaterials(barNode);
+        if (cloned[0]) nextRelayMats.push(cloned[0]);
+      }
+      if (nextRelayMats.length > 0) this.relayLightMats = nextRelayMats;
+
+      this.reparentGlowToSocket(
+        this.relayScreenGlow,
+        model.getObjectByName('glow_onegate_screen'),
+        station.group,
+      );
+      this.reparentGlowToSocket(
+        this.relayBeaconGlow,
+        model.getObjectByName('socket_relay_beacon'),
+        station.group,
+      );
+    } else if (id === 'complianceagent') {
+      const nextLabBars: THREE.MeshStandardMaterial[] = [];
+      for (let i = 0; i < 3; i++) {
+        const barNode = model.getObjectByName(`anim_lab_bar_${i}`);
+        if (!barNode) continue;
+        const cloned = this.cloneNodeStandardMaterials(barNode);
+        if (cloned[0]) nextLabBars.push(cloned[0]);
+      }
+      if (nextLabBars.length > 0) this.labBarMats = nextLabBars;
+
+      const beaconNode = model.getObjectByName('anim_lab_beacon');
+      if (beaconNode) {
+        const cloned = this.cloneNodeStandardMaterials(beaconNode);
+        if (cloned.length > 0) this.labBeaconMats = cloned;
+      }
+
+      this.reparentGlowToSocket(
+        this.labScreenGlow,
+        model.getObjectByName('glow_complianceagent_screen'),
+        station.group,
+      );
+      this.reparentGlowToSocket(
+        this.labBeaconGlow,
+        model.getObjectByName('glow_complianceagent_beacon') ?? beaconNode,
+        station.group,
+      );
+      this.reparentGlowToSocket(
+        this.labAirlockGlow,
+        model.getObjectByName('socket_airlock_pip'),
+        station.group,
+      );
+    } else if (id === 'shuttle') {
+      const thrusterNode = model.getObjectByName('anim_shuttle_thruster');
+      if (thrusterNode) {
+        const cloned = this.cloneNodeStandardMaterials(thrusterNode);
+        if (cloned.length > 0) this.shuttleThrusterMats = cloned;
+      }
+
+      this.reparentGlowToSocket(
+        this.shuttleNavLeftGlow,
+        model.getObjectByName('socket_nav_left'),
+        station.group,
+      );
+      this.reparentGlowToSocket(
+        this.shuttleNavRightGlow,
+        model.getObjectByName('socket_nav_right'),
+        station.group,
+      );
+      this.reparentGlowToSocket(
+        this.shuttleThrusterGlow,
+        model.getObjectByName('socket_thruster_glow'),
+        station.group,
+      );
+    }
+
+    // Hide the procedural placeholder only after sockets/glows are safely reparented (shared materials stay alive for dispose()).
+    station.proceduralGroup.visible = false;
+    station.group.updateMatrixWorld(true);
+
+    if (id !== 'shuttle') {
+      this.refreshStationObstacle(id);
+    }
+    this.projectionDirty = true;
+    this.onModelLoaded?.();
   }
 
   setDishTargeted(targeted: boolean): void {
@@ -1254,7 +1725,7 @@ export class MarsOutpostScene {
     pulseSpeed: number,
     phase: number,
     station: MarsTargetId,
-  ): void {
+  ): THREE.Sprite {
     const material = this.trackMaterial(
       new THREE.SpriteMaterial({
         map: this.glowTexture,
@@ -1280,6 +1751,7 @@ export class MarsOutpostScene {
       phase,
       station,
     });
+    return sprite;
   }
 
   private contactAo(parent: THREE.Object3D, radius: number, y: number, opacity = 0.78): void {
@@ -1313,7 +1785,7 @@ export class MarsOutpostScene {
       for (const ring of this.signalRings) {
         const phase = reducedMotion ? 0.35 + ring.offset * 0.35 : (this.signalTime + ring.offset) % 1;
         ring.mesh.visible = true;
-        ring.mesh.position.y = 1.06 + phase * 1.48;
+        ring.mesh.position.y = this.signalRingBaseY + phase * 1.48;
         const scale = 0.55 + phase * 1.95;
         ring.mesh.scale.set(scale, 1, scale);
         const fade = THREE.MathUtils.smoothstep(phase, 0, 0.16) * (1 - THREE.MathUtils.smoothstep(phase, 0.48, 1));
@@ -1336,30 +1808,36 @@ export class MarsOutpostScene {
     const terminalHover = this.hoverWeights.terminal;
     const terminalOutput = screenDim('terminal');
     const scanSweep = reducedMotion ? 0 : Math.sin(this.windTime * 2.2) * 0.16;
-    this.terminalScanMesh.position.x = -0.24 + scanSweep;
-    this.terminalLineMat.color.copy(this.terminalLineColor).multiplyScalar(terminalOutput);
-    this.terminalLineMat.emissiveIntensity = 1.24 * terminalOutput;
-    this.terminalScanMat.color.copy(this.terminalScanColor).multiplyScalar(terminalOutput);
-    this.terminalScanMat.emissiveIntensity =
-      ((reducedMotion ? 1.3 : 1.15 + 0.35 * Math.sin(this.windTime * 3.1)) + terminalHover * 0.65) * terminalOutput;
+    this.terminalScanNode.position.x = this.terminalScanBaseX + scanSweep;
+    for (const entry of this.terminalLineMats) {
+      entry.mat.color.copy(entry.baseColor).multiplyScalar(terminalOutput);
+      entry.mat.emissiveIntensity = entry.baseEmissiveIntensity * terminalOutput;
+    }
+    const scanRatio = reducedMotion ? 1.3 / 1.5 : (1.15 + 0.35 * Math.sin(this.windTime * 3.1)) / 1.5;
+    for (const entry of this.terminalScanMats) {
+      entry.mat.color.copy(entry.baseColor).multiplyScalar(terminalOutput);
+      entry.mat.emissiveIntensity = (entry.baseEmissiveIntensity * scanRatio + terminalHover * 0.65) * terminalOutput;
+    }
 
     // PulseIM base monitor animated amber uplink equalizer bars
     const dishOutput = screenDim('pulseim');
-    this.dishBarMat.color.copy(this.dishBarColor).multiplyScalar(dishOutput);
-    this.dishBarMat.emissiveIntensity = (1.36 + pulseHover * 0.65) * dishOutput;
-    for (let i = 0; i < this.dishBars.length; i++) {
-      const bar = this.dishBars[i];
+    for (const entry of this.dishBarMats) {
+      entry.mat.color.copy(entry.baseColor).multiplyScalar(dishOutput);
+      entry.mat.emissiveIntensity = (entry.baseEmissiveIntensity * 0.92 + pulseHover * 0.65) * dishOutput;
+    }
+    for (let i = 0; i < this.dishBarNodes.length; i++) {
+      const bar = this.dishBarNodes[i];
       const wave = reducedMotion
         ? 0.45 + 0.35 * Math.sin(i * 1.15)
         : 0.32 + 0.68 * (0.5 + 0.5 * Math.sin(this.windTime * (2.6 + i * 0.35) + i * 1.3));
-      bar.scale.y = wave;
+      bar.node.scale.y = bar.baseScaleY * wave;
     }
 
     // OneGate sequentially pulsing gold bars
     const relayHover = this.hoverWeights.onegate;
     const relayOutput = screenDim('onegate');
     this.relayTime += step * (1 + relayHover * 1.7);
-    this.relayLights.forEach((light, index) => {
+    this.relayLightMats.forEach((light, index) => {
       const pulse = (this.relayTime + 4.78 - index * 0.26) % 5;
       const base = reducedMotion
         ? 0.62
@@ -1370,8 +1848,10 @@ export class MarsOutpostScene {
     // ComplianceAgent subtle analytical readout pulse
     const labHover = this.hoverWeights.complianceagent;
     const labOutput = screenDim('complianceagent');
-    this.labBeaconMat.emissiveIntensity = 1.24 + labHover * 1.3;
-    this.labBars.forEach((bar, index) => {
+    for (const mat of this.labBeaconMats) {
+      mat.emissiveIntensity = 1.24 + labHover * 1.3;
+    }
+    this.labBarMats.forEach((bar, index) => {
       const wave = reducedMotion ? 0 : Math.sin(this.windTime * 1.9 - index * 1.1) * 0.18;
       bar.emissiveIntensity = (1.12 + wave + labHover * 0.55) * labOutput;
     });
@@ -1379,7 +1859,9 @@ export class MarsOutpostScene {
     // Shuttle warm thruster idle glow brightening smoothly on hover
     const shuttleHover = this.hoverWeights.shuttle;
     const thrusterIdle = reducedMotion ? 0 : Math.sin(this.windTime * 4.4) * 0.14;
-    this.shuttleThrusterMat.emissiveIntensity = 0.88 + thrusterIdle + shuttleHover * 1.35;
+    for (const mat of this.shuttleThrusterMats) {
+      mat.emissiveIntensity = 0.88 + thrusterIdle + shuttleHover * 1.35;
+    }
 
     // Interactive additive glow halos across all 5 stations
     for (const accent of this.glowAccents) {
@@ -2045,6 +2527,8 @@ export class MarsOutpostScene {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.modelAbort.abort();
     this.skyDome.dispose();
     this.scene.traverse((object) => {
       if (object instanceof THREE.InstancedMesh) object.dispose();

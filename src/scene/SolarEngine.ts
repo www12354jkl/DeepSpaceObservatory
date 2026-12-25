@@ -1816,7 +1816,13 @@ export class SolarEngine {
       const OutpostCtor = await this.loadMarsOutpostClass();
       await afterPaint();
       if (this.disposed || this.logicalWorld !== 'mars') return;
-      const outpost = new OutpostCtor();
+      const outpost = new OutpostCtor({
+        onModelLoaded: () => {
+          if (!this.disposed && this.marsOutpostReady && this.motionQuery.matches && this.marsSurfaceProgress >= 0.5) {
+            this.render(0);
+          }
+        },
+      });
       outpost.setHoveredStation(this.marsHoveredStation);
       outpost.setPointer(this.marsPointerX, this.marsPointerY);
       outpost.setStationFocus(this.marsFocusState.station, this.marsFocusState.progress, true);
