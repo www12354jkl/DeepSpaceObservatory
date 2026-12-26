@@ -8,6 +8,7 @@ const { currentWorld, isFlying, sceneReady } = useFlight();
 const {
   phaseMode,
   phase,
+  moonLitPath,
   illumination,
   phaseName,
   lunarAgeDays,
@@ -16,23 +17,6 @@ const {
 } = useLunarPhase();
 
 const visible = computed(() => props.showOrbitUi && sceneReady.value && currentWorld.value === 'moon');
-
-const moonLitPath = computed(() => {
-  const p = phase.value;
-  if (p < 0.015 || p > 0.985) return '';
-  const r = 5.6;
-  const cx = 7;
-  const topY = 7 - r;
-  const botY = 7 + r;
-  if (Math.abs(p - 0.5) < 0.015) {
-    return `M ${cx} ${topY} A ${r} ${r} 0 1 1 ${cx} ${botY} A ${r} ${r} 0 1 1 ${cx} ${topY} Z`;
-  }
-  const rx = Math.max(0.08, Math.abs(Math.cos(p * Math.PI * 2)) * r);
-  const waxing = p < 0.5;
-  const outerSweep = waxing ? 1 : 0;
-  const innerSweep = waxing ? (p < 0.25 ? 0 : 1) : (p < 0.75 ? 0 : 1);
-  return `M ${cx} ${topY} A ${r} ${r} 0 0 ${outerSweep} ${cx} ${botY} A ${rx.toFixed(2)} ${r} 0 0 ${innerSweep} ${cx} ${topY} Z`;
-});
 
 const ageText = computed(() => `${lunarAgeDays.value.toFixed(1)}d`);
 
@@ -61,7 +45,7 @@ function handleSliderInput(event: Event) {
       <button
         v-show="phaseMode !== 'live'"
         type="button"
-        class="lunar-btn"
+        class="lunar-btn optical-control compact"
         @click="resetToLivePhase"
       >
         Live
@@ -139,22 +123,6 @@ function handleSliderInput(event: Event) {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.05em;
   color: var(--text-subtle);
-}
-
-.lunar-btn {
-  min-height: 24px;
-  padding: 2px 9px;
-  border: 1px solid rgba(217, 228, 242, 0.32);
-  border-radius: 999px;
-  background: rgba(9, 14, 24, 0.72);
-  color: var(--accent);
-  font: 400 12px/1.2 var(--font-ui);
-  letter-spacing: 0.04em;
-}
-
-.lunar-btn:hover {
-  border-color: var(--accent);
-  color: #fff;
 }
 
 .lunar-slider-row {

@@ -1,18 +1,42 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { WORLDS } from '@/config/worlds';
 import { profile } from '@/data/profile';
 import { useFlight } from '@/composables/useFlight';
 import { useOrbitalView } from '@/composables/useOrbitalView';
-import { useUranusTimeline } from '@/composables/useUranusTimeline';
+import { useUranusChapters } from '@/composables/useUranusChapters';
 
 const props = defineProps<{ detail?: boolean; slug?: string | null }>();
 const route = useRoute();
 const { closeDetail } = useOrbitalView();
-const { selectedMilestone, selectMilestone } = useUranusTimeline();
+const { selectedChapter, selectChapter, preview, chapterEvents, clearPreview, signal, anchor } = useUranusChapters();
 const { isStarMapOpen } = useFlight();
 const dossierRef = ref<HTMLElement | null>(null);
+const heading = ref<HTMLElement | null>(null);
+const chapter = computed(() => profile.chapters[selectedChapter.value]!);
+const direction = ref(1);
+const moon = computed(() => signal.value === null ? null : profile.satellites[signal.value]);
+let observer: ResizeObserver | undefined;
+
+function measureHeading() {
+  const box = heading.value?.getBoundingClientRect();
+  if (box) anchor.value = { x: box.left - 18, y: box.top + box.height * .54, top: box.top };
+}
+
+function onIndexKey(event: KeyboardEvent) {
+  const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+  if (!step) return;
+  event.preventDefault();
+  const count = profile.chapters.length;
+  selectChapter((selectedChapter.value + step + count) % count);
+  dossierRef.value?.querySelectorAll<HTMLButtonElement>('nav button')[selectedChapter.value]?.focus();
+}
+
+watch(selectedChapter, (next, previous) => {
+  direction.value = next > previous ? 1 : -1;
+});
+
 const pointerMotion = window.matchMedia(
   '(min-width: 761px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)',
 );
@@ -30,11 +54,18 @@ function resetDossier() {
 }
 
 watch(isStarMapOpen, (open) => {
-  if (open) resetDossier();
+  if (open) {
+    clearPreview();
+    resetDossier();
+  }
 });
 
 onMounted(() => {
   if (!props.detail) return;
+  observer = new ResizeObserver(measureHeading);
+  if (heading.value) observer.observe(heading.value);
+  window.addEventListener('resize', measureHeading);
+  dossierRef.value?.parentElement?.addEventListener('scroll', measureHeading);
   window.addEventListener('pointermove', moveDossier, { passive: true });
   window.addEventListener('blur', resetDossier);
   document.documentElement.addEventListener('pointerleave', resetDossier);
@@ -43,16 +74,26 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (!props.detail) return;
+  observer?.disconnect();
+  window.removeEventListener('resize', measureHeading);
+  dossierRef.value?.parentElement?.removeEventListener('scroll', measureHeading);
+  clearPreview();
+  anchor.value = null;
+  signal.value = null;
   window.removeEventListener('pointermove', moveDossier);
   window.removeEventListener('blur', resetDossier);
   document.documentElement.removeEventListener('pointerleave', resetDossier);
   pointerMotion.removeEventListener('change', resetDossier);
 });
 
-watch(() => [props.detail, route.hash] as const, async ([detail, hash]) => {
-  if (!detail || !hash) return;
-  await nextTick();
-  document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' });
+watch(() => route.hash, async (hash) => {
+  if (!props.detail || route.path !== '/uranus/profile') return;
+  selectChapter(hash === '#why-uranus' ? 3 : 0);
+  const index = profile.satellites.findIndex(item => item.hash === hash);
+  if (index >= 0) {
+    await nextTick();
+    dossierRef.value?.querySelectorAll<HTMLElement>('footer [data-signal]')[index]?.focus();
+  }
 }, { immediate: true });
 </script>
 
@@ -61,60 +102,72 @@ watch(() => [props.detail, route.hash] as const, async ([detail, hash]) => {
     <h1>Uranus</h1>
     <p class="subtitle">{{ WORLDS.uranus.intro }}</p>
     <p>{{ profile.intro }}</p>
-    <RouterLink class="dossier-link" to="/uranus/profile">Enter Dossier →</RouterLink>
+    <RouterLink class="dossier-link orbit-action" to="/uranus/profile">
+      <svg class="optic" viewBox="-22 -22 44 44" fill="none" stroke="currentColor" aria-hidden="true">
+        <circle r="13" opacity=".4" stroke-dasharray="1 3.08" />
+        <path d="M-19 0h9M19 0h-9M0 -19v9M0 19v-9" opacity=".8" />
+        <g class="iris">
+          <circle r="17" stroke-dasharray="18.7 8" transform="rotate(13)" />
+          <circle cx="17" r="1.8" fill="currentColor" stroke="none" />
+        </g>
+        <path fill="currentColor" stroke="none" d="M0 -8 Q1 -1 7 0 Q1 1 0 8 Q-1 1 -7 0 Q-1 -1 0 -8" />
+      </svg>
+      Enter Dossier
+      <svg class="arrow" viewBox="0 0 36 14" aria-hidden="true"><path d="M1 7h32M26 1l7 6-7 6"/></svg>
+    </RouterLink>
   </section>
-  <article v-else ref="dossierRef" class="dossier" lang="en" aria-labelledby="dossier-title">
-    <div class="dossier-block">
-      <header class="dossier-float dossier-intro">
-        <button class="dossier-link" type="button" @click="closeDetail">← Back to Orbit</button>
-        <h1 id="dossier-title">Observer Dossier</h1>
-        <p v-for="paragraph in profile.about" :key="paragraph">{{ paragraph }}</p>
-      </header>
-    </div>
-    <div class="dossier-block">
-      <section class="dossier-float dossier-section dossier-now" aria-labelledby="profile-now">
-        <h2 id="profile-now">Now</h2>
-        <p v-for="item in profile.now" :key="item">{{ item }}</p>
-      </section>
-    </div>
-    <div class="dossier-block">
-      <section class="dossier-float dossier-section dossier-instruments" aria-labelledby="profile-instruments">
-        <h2 id="profile-instruments">Instruments</h2>
-        <dl>
-          <div v-for="item in profile.instruments" :key="item.group">
-            <dt>{{ item.group }}</dt><dd>{{ item.tools }}</dd>
+  <article v-else ref="dossierRef" class="dossier" lang="en" aria-label="Observer profile"
+    :style="{ '--dir': direction }">
+    <nav aria-label="Profile chapters" :style="{ '--chapter': selectedChapter }" @keydown="onIndexKey">
+      <button v-for="(item, i) in profile.chapters" :key="item.name"
+        :aria-current="selectedChapter === i ? 'true' : undefined"
+        :class="{ targeting: preview === i }" v-on="chapterEvents(i)" @click="selectChapter(i)">
+        <span aria-hidden="true">0{{ i + 1 }}</span>{{ item.name }}
+      </button>
+      <i class="cursor" aria-hidden="true" />
+    </nav>
+
+    <div class="page" aria-live="polite" aria-atomic="true">
+      <div class="numeral" aria-hidden="true"><span :key="chapter.mark">{{ chapter.mark }}</span></div>
+      <div ref="heading" class="heading">
+        <Transition name="chapter">
+          <h1 :key="chapter.name">{{ chapter.title }}</h1>
+        </Transition>
+      </div>
+      <div class="copy">
+        <Transition name="chapter">
+          <div :key="chapter.name">
+            <p class="epigraph">{{ chapter.line }}</p>
+            <p>{{ chapter.body }}</p>
           </div>
-        </dl>
-      </section>
+        </Transition>
+      </div>
     </div>
-    <div class="dossier-block">
-      <section class="dossier-float dossier-section dossier-trajectory" aria-labelledby="profile-trajectory">
-        <h2 id="profile-trajectory">Trajectory</h2>
-        <ol class="dossier-years">
-          <li v-for="(item, index) in profile.trajectory" :id="`uranus-year-${item.year}`" :key="item.year">
-            <button type="button" :aria-pressed="index === selectedMilestone" @click="selectMilestone(index)">
-              <time :datetime="item.year">{{ item.year }}</time>
-              <span>{{ item.entry }}</span>
-            </button>
-          </li>
-        </ol>
-      </section>
-    </div>
-    <div class="dossier-block">
-      <section id="signals" class="dossier-float dossier-section dossier-signals" aria-labelledby="profile-signals">
-        <h2 id="profile-signals">Signals</h2>
-        <ul>
-          <li v-for="moon in profile.satellites" :key="moon.name">
-            <a v-if="moon.href" :href="moon.href" :target="moon.signal === 'GitHub' ? '_blank' : undefined" rel="noreferrer">{{ moon.signal }}</a>
-            <a v-else-if="moon.signal === 'Colophon'" :href="moon.hash">{{ moon.signal }}</a>
-            <span v-else>{{ moon.signal }} <small class="pending">Not listed</small></span>
-          </li>
-        </ul>
-      </section>
-    </div>
-    <div class="dossier-block">
-      <p id="why-uranus" class="dossier-float colophon">{{ profile.colophon }}</p>
-    </div>
+
+    <footer id="signals" @focusout="signal = null">
+      <template v-for="(satellite, i) in profile.satellites" :key="satellite.name">
+        <component :is="satellite.href ? 'a' : 'button'" data-signal
+          :class="{ transmitting: signal === i }"
+          :href="satellite.href || undefined"
+          :target="satellite.href?.startsWith('https:') ? '_blank' : undefined"
+          :rel="satellite.href?.startsWith('https:') ? 'noopener noreferrer' : undefined"
+          :title="satellite.detail ?? undefined"
+          :aria-label="satellite.detail ? `${satellite.signal}: ${satellite.detail}` : satellite.signal + (!satellite.href && satellite.hash !== '#why-uranus' ? ' (not listed)' : '')"
+          @pointerenter="signal = i" @focus="signal = i"
+          @pointerleave="signal = null"
+          @click="signal = i; if (satellite.hash === '#why-uranus') selectChapter(3)">
+          <i aria-hidden="true" />{{ satellite.signal }}
+        </component>
+      </template>
+      <button class="back orbit-action" @pointerenter="signal = null" @click="closeDetail">
+        <svg class="arrow" viewBox="0 0 36 14" aria-hidden="true"><path d="M35 7H3M10 1L3 7l7 6"/></svg>
+        Back to Orbit
+      </button>
+      <small v-if="moon" aria-live="polite">
+        {{ moon.name }} ·
+        <span class="signal-detail">{{ moon.detail ?? (!moon.href && moon.signal !== 'Colophon' ? 'Not listed' : moon.signal) }}</span>
+      </small>
+    </footer>
   </article>
 </template>
 
@@ -139,255 +192,270 @@ h1 {
 }
 
 .dossier-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  font: italic 16px/1.25 var(--font-ui);
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: .26em;
+  margin-top: 9px;
+  padding: 6px 22px 6px 13px;
+  gap: 14px;
+  font: 400 18px/1.25 var(--font-ui);
+  text-decoration: none;
 }
+.optic {
+  width: 40px;
+  color: #b6f1f3;
+  filter: drop-shadow(0 0 5px #83e8f75e);
+}
+.iris { transition: transform .72s cubic-bezier(.17,.78,.23,1); }
+.dossier-link:is(:hover, :focus-visible) .iris { transform: rotate(135deg) scale(.92); }
 
 .dossier {
-  display: grid;
-  gap: clamp(14px, 2.1svh, 28px);
-  max-width: 710px;
-  padding: 0 0 18px;
-  color: #cfdae7;
-  font: 400 15.5px/1.46 var(--font-ui);
-  text-shadow: 0 1px 8px #04070e, 0 1px 18px #04070e;
+  width: min(100% - 4vw, 45vw, 800px);
+  margin-left: 4vw;
+  padding: max(10px, 15svh - 88px) 0 clamp(18px, 3.5svh, 40px);
+  color: #d5e2ed;
+  font: 400 clamp(17px, 1.46vw, 23px)/1.55 var(--font-ui);
+  text-shadow: 0 2px 12px #020711;
 }
-
-.dossier .dossier-link {
-  min-height: 36px;
-}
-
-.dossier-float {
-  min-width: 0;
-  margin-inline-start: var(--stagger, 0px);
-}
-
-.dossier-block { min-width: 0; }
-
-@media (prefers-reduced-motion: no-preference) {
-  .dossier-block:nth-child(2) { --drop-order: 1; }
-  .dossier-block:nth-child(3) { --drop-order: 2; }
-  .dossier-block:nth-child(4) { --drop-order: 3; }
-  .dossier-block:nth-child(5) { --drop-order: 4; }
-  .dossier-block:nth-child(6) { --drop-order: 5; }
-
-  :global(.orbit-detail-enter-active .dossier-block) {
-    animation: dossier-drop-in 480ms both;
-    animation-delay: calc(var(--drop-order, 0) * 42ms);
-  }
-
-  :global(.orbit-detail-leave-active .dossier-block) {
-    animation: dossier-drop-out 360ms both cubic-bezier(.48, .02, .86, .52);
-    animation-delay: calc((5 - var(--drop-order, 0)) * 27ms);
-  }
-}
-
-@keyframes dossier-drop-in {
-  from {
-    opacity: 0;
-    transform: translateY(-52px);
-    animation-timing-function: cubic-bezier(.48, .07, .78, .46);
-  }
-  73% {
-    opacity: 1;
-    transform: translateY(5px);
-    animation-timing-function: ease-out;
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes dossier-drop-out {
-  from { opacity: 1; transform: translateY(0); }
-  36% { opacity: .96; }
-  to { opacity: 0; transform: translateY(70px); }
-}
-
-.dossier-intro {
-  --stagger: clamp(10px, 3vw, 54px);
-  --depth: 5px;
-  --rest-tilt: -.3deg;
-  --float-height: 2px;
-  --float-phase: -2s;
-}
-
-.dossier h1 {
-  margin: 2px 0 10px;
-  color: var(--text-primary);
-  font-size: clamp(34px, 4.2vw, 62px);
-}
-
-.dossier p {
-  max-inline-size: 60ch;
-  margin: 0;
-}
-
-.dossier p + p { margin-top: 5px; }
-
-.dossier-now {
-  --stagger: clamp(28px, 6.2vw, 102px);
-  --depth: 11px;
-  --rest-tilt: .45deg;
-  --float-height: 4px;
-  --float-phase: -5.4s;
-}
-
-.dossier-instruments {
-  --stagger: clamp(20px, 4.3vw, 76px);
-  --depth: 7px;
-  --rest-tilt: -.4deg;
-  --float-height: 3px;
-  --float-phase: -1.1s;
-}
-
-.dossier-trajectory {
-  --stagger: clamp(12px, 2.4vw, 42px);
-  --depth: 12px;
-  --rest-tilt: .35deg;
-  --float-phase: -6.3s;
-}
-
-.dossier-signals {
-  --stagger: clamp(4px, .8vw, 16px);
-  --depth: 8px;
-  --rest-tilt: -.35deg;
-  --float-phase: -3.6s;
-}
-
-.dossier-section h2 {
-  margin: 0 0 5px;
-  color: var(--accent);
-  font: 500 13px/1.45 var(--font-ui);
-  letter-spacing: .18em;
-  text-transform: uppercase;
-}
-
-.dossier-section dl, .dossier-section dd, .dossier-section ul {
-  margin: 0;
-}
-
-.dossier-section dl div {
-  display: grid;
-  grid-template-columns: var(--term-width) minmax(0, 1fr);
-  gap: 0 16px;
-}
-
-.dossier-instruments dl { --term-width: 9.2rem; }
-.dossier-section dt {
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.dossier-section ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px 20px;
-  list-style: none;
-  padding: 0;
-}
-
-.dossier-section a {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: .2em;
-}
-
-.dossier-years {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.dossier-years li { scroll-margin-block: 18px; }
-
-.dossier-years button {
+nav, footer {
   position: relative;
-  display: grid;
-  grid-template-columns: 3rem minmax(0, 1fr);
-  column-gap: 16px;
-  align-items: baseline;
-  width: 100%;
-  min-height: 26px;
-  padding: 1px 6px 1px 0;
-  border: 0;
-  color: inherit;
-  text-align: left;
+  display: flex;
+  align-items: center;
+  font-size: clamp(15px, 1.25vw, 20px);
 }
-
-.dossier-years time { font-variant-numeric: tabular-nums; }
-
-.dossier-years button[aria-pressed="true"] {
-  color: var(--accent);
-  text-shadow: 0 0 13px #9cd8db60;
+nav { border-bottom: 1px solid #adc8eb42; }
+button, footer a {
+  color: #a1b5cc;
+  padding: 0;
+  min-height: 44px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  transition: color .25s;
 }
-
-.dossier-years button[aria-pressed="true"]::before {
+/* The two orbital actions share a pair of open, inward-moving brackets. */
+.orbit-action {
+  --corner: #b7eaf099;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  color: #d3f5fa;
+  background: linear-gradient(100deg, #98eeff14, #92c2fa08);
+  transition: color .22s, box-shadow .24s, transform .18s;
+}
+.orbit-action::before, .orbit-action::after {
   content: '';
   position: absolute;
-  top: 13px;
-  left: -13px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 7px var(--accent);
+  inset: 0;
+  pointer-events: none;
 }
-
-.pending {
-  padding-inline-start: 4px;
-  color: var(--text-muted);
-  font-size: 13px;
+.orbit-action::before {
+  border-block: 1px solid #abe5fa40;
+  background: linear-gradient(110deg, transparent 35%, #c3f8ff38 50%, transparent 65%) 100% 0 / 320% 100% no-repeat;
 }
+.orbit-action::after {
+  background:
+    linear-gradient(var(--corner) 0 0) left top / 9px 1px,
+    linear-gradient(var(--corner) 0 0) left bottom / 9px 1px,
+    linear-gradient(var(--corner) 0 0) right top / 9px 1px,
+    linear-gradient(var(--corner) 0 0) right bottom / 9px 1px;
+  background-repeat: no-repeat;
+  border-inline: 1px solid var(--corner);
+  transition: transform .35s cubic-bezier(.18,.85,.2,1);
+}
+.arrow {
+  width: 31px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  transition: translate .34s;
+}
+.orbit-action:is(:hover, :focus-visible) {
+  --corner: #c5faff;
+  box-shadow: inset 0 0 18px #9beaff1a, 0 0 15px #80eaff0c;
+  color: #f4ffff;
+}
+.orbit-action:is(:hover, :focus-visible)::after { transform: scale(.955,.88); }
+.orbit-action:is(:hover, :focus-visible)::before { animation: sweep .68s both; }
+.orbit-action:is(:hover, :focus-visible) .arrow { translate: 4px; }
+.orbit-action:active { transform: scale(.96); background-color: #bcf8ff26; }
+@keyframes sweep { to { background-position: 0 0; } }
 
-.dossier .colophon {
-  --depth: 5px;
-  --rest-tilt: .2deg;
-  --float-height: 2px;
-  color: var(--text-muted);
+nav button {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 0 13px;
+}
+nav button span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #8397b4;
+  font: 10px/1.2 ui-monospace, monospace;
+  letter-spacing: .08em;
+  transition: color .25s;
+}
+nav button span::before, nav button span::after {
+  content: '';
+  width: 8px;
+  height: 1px;
+  background: currentColor;
+  opacity: .45;
+  transition: transform .34s;
+}
+nav button:is([aria-current], .targeting), footer .transmitting { color: #f2fbff; }
+nav button:is([aria-current], .targeting) span { color: #b7f5ff; }
+nav button.targeting span::before { transform: translateX(4px); }
+nav button.targeting span::after { transform: translateX(-4px); }
+nav button:active span { text-shadow: 0 0 7px #8eefff; }
+.cursor {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  width: 25%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #bbf3ff 45% 55%, transparent);
+  filter: drop-shadow(0 0 5px #6deaff);
+  transform: translateX(calc(var(--chapter) * 100%));
+  transition: transform .48s cubic-bezier(.22,.8,.2,1);
+  pointer-events: none;
+}
+.cursor::after {
+  content: '';
+  position: absolute;
+  inset: -4px auto auto 50%;
+  width: 9px;
+  height: 9px;
+  translate: -50% 0;
+  background: #e2fcff;
+  clip-path: polygon(50% 0,65% 35%,100% 50%,65% 65%,50% 100%,35% 65%,0 50%,35% 35%);
+}
+.page {
+  padding: clamp(20px, 7svh, 104px) 0 4svh;
+  min-height: 55svh;
+  animation: drift 8s ease-in-out infinite alternate;
+}
+.numeral {
+  color: #a6c9e13d;
+  font: 400 italic clamp(78px, 10.2vw, 190px)/.9 var(--font-display);
+  letter-spacing: -.035em;
+  text-shadow: none;
+  margin: 0 0 .03em -.035em;
+  transform: translate(calc(var(--dossier-x, 0) * 4px), calc(var(--dossier-y, 0) * 4px));
+}
+.numeral span { display: block; animation: develop .65s both; }
+.heading, .copy { position: relative; }
+.heading, .copy, .numeral { transition: transform .7s ease-out; }
+.heading, .copy {
+  transform: translate(calc(var(--dossier-x, 0) * 8px), calc(var(--dossier-y, 0) * 7px));
+}
+.heading h1 {
+  color: #f0f7ff;
+  font-size: clamp(35px, 5.36vw, 90px);
+  line-height: 1.06;
+  letter-spacing: -.01em;
+}
+.copy p { max-width: 54ch; margin: 0; }
+.copy .epigraph {
+  color: #b2cee0;
+  margin: .55em 0 .85em;
+  font-size: 1.22em;
+  line-height: 1.28;
   font-style: italic;
 }
-
-#signals, #why-uranus {
-  scroll-margin-top: 24px;
+footer {
+  border-top: 1px solid #adc8eb30;
+  padding-top: 14px;
+  gap: 0 clamp(12px, 1.65vw, 32px);
 }
-
-@media (min-width: 761px) and (prefers-reduced-motion: no-preference) {
-  .dossier-float {
-    transform: perspective(950px)
-      translate3d(calc(var(--dossier-x, 0) * var(--depth)), calc(var(--dossier-y, 0) * var(--depth) * .58), 0)
-      rotateX(calc(var(--dossier-y, 0) * -1.3deg))
-      rotateY(calc(var(--dossier-x, 0) * 2.1deg))
-      rotateZ(calc(var(--rest-tilt, 0deg) + var(--dossier-x, 0) * 1.15deg - var(--dossier-y, 0) * .45deg));
-    transform-origin: left center;
-    transition: transform 520ms cubic-bezier(.18, .72, .28, 1);
-    animation: dossier-float 7.2s ease-in-out var(--float-phase, -2.7s) infinite alternate;
-  }
-
-  .dossier-float:focus-within { animation-play-state: paused; }
+footer [data-signal] { gap: .48em; }
+footer i {
+  width: .68em;
+  height: .68em;
+  border-radius: 50%;
+  border: 1px solid #a8ccdfb0;
+  box-shadow: inset .22em -.07em #b5dceb;
+  transition: box-shadow .28s, rotate .4s;
 }
-
-@keyframes dossier-float {
-  from { translate: 0 calc(var(--float-height, 4px) * -1); }
-  to { translate: 0 var(--float-height, 4px); }
+footer [data-signal]:nth-child(2) i { box-shadow: inset .34em 0 #b5dceb; }
+footer [data-signal]:nth-child(3) i { box-shadow: inset -.24em -.07em #b5dceb; }
+footer [data-signal].transmitting i {
+  rotate: 35deg;
+  box-shadow: inset 0 0 0 .4em #d7fcff, 0 0 10px #88eaffaa;
 }
-
+footer .back {
+  margin-left: auto;
+  padding: 0 15px;
+  gap: .6em;
+  --corner: #b7eaf063;
+  background: transparent;
+}
+.back .arrow { width: 23px; }
+.back:is(:hover, :focus-visible) .arrow { translate: -4px; }
+footer small {
+  position: absolute;
+  top: 100%;
+  font: 11px/1.5 ui-monospace, monospace;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: #9dc9de;
+}
+footer small .signal-detail {
+  text-transform: none;
+  letter-spacing: .04em;
+  color: #c8e9f8;
+}
+.chapter-leave-active {
+  position: absolute;
+  width: 100%;
+  top: 0;
+  animation: depart .21s both;
+}
+.chapter-enter-active { animation: arrive .48s .14s both; }
+.copy .chapter-enter-active { animation-delay: .21s; }
+.copy > div { display: flow-root; }
+@keyframes depart {
+  to { opacity: 0; transform: translate(calc(-20px * var(--dir)), calc(4px * var(--dir))); }
+}
+@keyframes arrive {
+  from { opacity: 0; transform: translate(calc(28px * var(--dir)), calc(-6px * var(--dir))); }
+}
+@keyframes develop { from { opacity: 0; transform: translateY(8px); } }
+@keyframes drift { from { translate: 0 -3px; } to { translate: 0 3px; } }
+@media (max-width: 980px) {
+  nav, footer { font-size: 14px; }
+  footer { gap: 0 10px; }
+  footer .back { padding: 0 10px; gap: 5px; }
+  .dossier { margin-left: 2vw; width: calc(100% - 2vw); }
+}
+@media (max-width: 880px) and (min-width: 761px), (max-width: 460px) {
+  footer { flex-wrap: wrap; justify-content: space-between; gap: 0; padding-top: 4px; }
+  footer .back { flex-basis: 100%; justify-content: center; margin-top: 6px; }
+  footer small { margin-top: 6px; }
+}
+@media (min-width: 761px) and (max-height: 700px) {
+  .page { min-height: 44svh; padding: clamp(16px, 4.5svh, 48px) 0 3svh; }
+}
 @media (max-width: 760px) {
-  .dossier { gap: 26px; padding-bottom: 38px; }
-  .dossier-float { --stagger: 0px; }
-  .dossier-instruments dl { --term-width: 7.75rem; }
+  .dossier { width: 100%; padding: 0 0 38px; margin: 0; font-size: 17px; }
+  .page { min-height: 0; padding: 4svh 0; animation: none; }
+  .numeral { font-size: clamp(74px, 20vw, 100px); }
+  .heading h1 { font-size: clamp(36px, 10.3vw, 60px); }
+  nav { font-size: clamp(12px, 3.45vw, 17px); }
+  .dossier-link { margin-top: 0; padding-block: 2px; font-size: 16px; }
 }
-
-@media (max-width: 440px) {
-  .dossier-instruments dl div {
-    grid-template-columns: 1fr;
-    margin-bottom: 5px;
-  }
+@media (max-width: 360px) {
+  nav { font-size: 11.5px; }
+  nav button span { gap: 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dossier :is(.page, .numeral span, .chapter-enter-active, .chapter-leave-active) { animation: none; }
+  .dossier *, .dossier *::before, .dossier *::after,
+  .orbit-action, .orbit-action *, .orbit-action::after { transition: none !important; }
+  .orbit-action:is(:hover, :focus-visible)::before { animation: none; }
 }
 </style>

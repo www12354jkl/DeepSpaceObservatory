@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router';
+import { useLunarPhase } from '@/composables/useLunarPhase';
 import { WORLDS } from '@/config/worlds';
 import { LUNAR_LAB_PATH, LUNAR_LABS, lunarLabHashPath } from '@/data/lunarLabs';
+
+const { moonLitPath } = useLunarPhase();
 
 defineProps<{ detail?: boolean; slug?: string | null }>();
 </script>
@@ -15,16 +18,29 @@ defineProps<{ detail?: boolean; slug?: string | null }>();
     </p>
 
     <div class="cover-actions">
-      <RouterLink class="enter-lab-cta" :to="LUNAR_LAB_PATH">
-        <span>Enter Lab</span>
-        <span class="cta-arrow" aria-hidden="true">→</span>
+      <RouterLink class="enter-lab-cta optical-control destination-link" :to="LUNAR_LAB_PATH">
+        <svg class="insignia" viewBox="-18 -18 36 36" aria-hidden="true">
+          <g class="phase-sight">
+            <circle r="14" stroke-dasharray="1 3" opacity=".6" />
+            <path d="M-17 0h6m22 0h6M0 -17v6m0 22v6" />
+            <circle cx="10" cy="-10" r="1.5" fill="currentColor" stroke="none" />
+          </g>
+          <g transform="scale(1.5) translate(-7 -7)">
+            <circle cx="7" cy="7" r="5.6" stroke-width=".55" />
+            <path v-if="moonLitPath" :d="moonLitPath" fill="currentColor" stroke="none" />
+          </g>
+        </svg>
+        Enter Lab
+        <span class="destination-tail" aria-hidden="true">
+          <svg width="24" height="16" viewBox="0 0 24 16"><path d="M1 8h21m-6-5 6 5-6 5" /></svg>
+        </span>
       </RouterLink>
       <span class="cover-hint">Click a crater beacon or drag Moon</span>
     </div>
 
     <ul class="mobile-stations" aria-label="Lunar crater stations">
       <li v-for="lab in LUNAR_LABS" :key="lab.id">
-        <RouterLink :to="lunarLabHashPath(lab.id)" class="mobile-station-link">
+        <RouterLink :to="lunarLabHashPath(lab.id)" class="mobile-station-link optical-control">
           <span class="station-code">{{ lab.code }}</span>
           <span class="station-title">{{ lab.title }}</span>
           <span class="station-crater">{{ lab.craterName }}</span>
@@ -65,45 +81,10 @@ defineProps<{ detail?: boolean; slug?: string | null }>();
   margin-top: 26px;
 }
 
-.enter-lab-cta {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 0 22px;
-  border-radius: 999px;
-  border: 1px solid rgba(217, 228, 242, 0.34);
-  background: linear-gradient(155deg, rgba(217, 228, 242, 0.14), rgba(14, 21, 35, 0.58));
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: #f1f6ff;
-  font: 400 15px/1 var(--font-ui);
-  letter-spacing: 0.04em;
-  text-decoration: none;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 8px 24px rgba(2, 6, 14, 0.42);
-  transition: border-color 200ms ease, background-color 200ms ease, transform 200ms ease, box-shadow 200ms ease;
-}
-
-.enter-lab-cta:hover,
-.enter-lab-cta:focus-visible {
-  border-color: rgba(217, 228, 242, 0.72);
-  background: linear-gradient(155deg, rgba(217, 228, 242, 0.22), rgba(20, 30, 48, 0.7));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    0 0 22px rgba(217, 228, 242, 0.2),
-    0 10px 26px rgba(2, 6, 14, 0.52);
-  transform: translateY(-1px);
-}
-
-.cta-arrow {
-  transition: transform 200ms ease;
-}
-
-.enter-lab-cta:hover .cta-arrow {
-  transform: translateX(3px);
+@media (prefers-reduced-motion: no-preference) {
+  .phase-sight, .destination-tail svg { transition: transform .55s cubic-bezier(.2,.8,.2,1); }
+  .enter-lab-cta:is(:hover, :focus-visible) .phase-sight { transform: rotate(90deg); }
+  .enter-lab-cta:is(:hover, :focus-visible) .destination-tail svg { transform: translateX(4px); }
 }
 
 .cover-hint {
@@ -121,15 +102,15 @@ defineProps<{ detail?: boolean; slug?: string | null }>();
 }
 
 .mobile-station-link {
+  --rim: #bbd8ff33;
   display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: baseline;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(217, 228, 242, 0.16);
-  background: rgba(11, 17, 28, 0.62);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 9px;
+  min-height: 40px;
+  padding: 6px 11px;
+  white-space: normal;
   text-decoration: none;
+  letter-spacing: 0;
   color: var(--text-primary);
 }
 
@@ -145,7 +126,7 @@ defineProps<{ detail?: boolean; slug?: string | null }>();
 
 .station-crater {
   font: italic 11.5px/1.2 var(--font-ui);
-  color: var(--text-subtle);
+  color: var(--text-muted);
 }
 
 @media (max-width: 760px) {
@@ -172,9 +153,11 @@ defineProps<{ detail?: boolean; slug?: string | null }>();
     margin-top: 12px;
     gap: 6px;
   }
+}
 
-  .mobile-station-link {
-    padding: 7px 11px;
-  }
+@media (max-width: 370px) {
+  .mobile-station-link { grid-template-columns: auto 1fr; gap: 2px 12px; }
+  .station-code { grid-row: span 2; }
+  .station-crater { grid-column: 2; }
 }
 </style>

@@ -560,7 +560,7 @@ onBeforeUnmount(() => {
             Select a celestial body or directory node to plot an orbital transfer.
           </p>
         </div>
-        <button type="button" class="map-close" @click="toggleStarMap(false)">
+        <button type="button" class="map-close optical-control" @click="toggleStarMap(false)">
           <span class="close-x" aria-hidden="true">×</span>
           Close
           <kbd>Esc</kbd>
@@ -1416,40 +1416,13 @@ h2 {
   color: var(--text-muted);
 }
 
-.map-close {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex-shrink: 0;
-  min-height: 34px;
-  padding: 5px 13px;
-  border: 1px solid #96b2d43f;
-  border-radius: 999px;
-  background: rgba(8, 15, 28, 0.5);
-  font: 400 13px/1.2 var(--font-ui);
-  letter-spacing: 0.03em;
-  color: #dce7f5;
-  transition: border-color 180ms ease, color 180ms ease, background-color 180ms ease;
-}
-
-.map-close:hover {
-  border-color: var(--accent);
-  background: rgba(16, 28, 48, 0.76);
-  color: #fff;
-}
-
 .close-x {
-  font-size: 15px;
-  line-height: 1;
-  opacity: 0.72;
+  font: 18px/1 var(--mono);
+  color: var(--accent);
 }
-
-.map-close kbd {
-  padding: 1px 5px;
-  border: 1px solid #8ea6c74a;
-  border-radius: 4px;
-  font: 10px/1.25 var(--mono);
-  color: var(--text-muted);
+@media (prefers-reduced-motion: no-preference) {
+  .close-x { transition: transform .36s; }
+  .map-close:is(:hover, :focus-visible) .close-x { transform: rotate(90deg); }
 }
 
 /* 主体双栏：左精密星盘 + 右观测站目录 */

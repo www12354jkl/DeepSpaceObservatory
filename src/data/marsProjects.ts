@@ -59,37 +59,23 @@ export interface MarsTerminalOverview {
   station: string;
   stationTag: string;
   channel: string;
-  phosphor: 'mint';
+  phosphor: 'amber';
   accent: string;
   glow: string;
-  summary: string;
-  points: readonly string[];
-  telemetry: readonly string[];
   colophon: string;
 }
 
 export const MARS_TERMINAL_OVERVIEW: MarsTerminalOverview = {
   id: 'terminal',
   channelCode: '00',
-  shortTab: '00 README',
-  name: 'Mars Outpost',
+  shortTab: '00 OUTPOST',
+  name: 'JEZERO OUTPOST',
   station: 'Field terminal',
   stationTag: 'JEZERO FIELD CONSOLE',
   channel: 'CH-00 / FIELD TERMINAL',
-  phosphor: 'mint',
-  accent: '#7ee8c8',
-  glow: 'rgba(126, 232, 200, 0.34)',
-  summary: '前哨站主控终端，收录三套正在运行的工程系统档案。选择任意频道即可将镜头切至对应地表设备，展开其专属示波拓扑与架构说明。',
-  points: [
-    '三座地表装置各自承载一套后端与系统工程项目。',
-    '点击上方频道或直接点击地表装置，均可推近并展开该设备屏幕。',
-    '按 Esc 或点击 ESC · RETURN 收起投影，点击远端穿梭艇返回火星轨道。',
-  ],
-  telemetry: [
-    '[CH-01] 通信碟 · PulseIM 实时消息系统',
-    '[CH-02] 中继塔 · OneGate 模型流量网关',
-    '[CH-03] 分析站 · ComplianceAgent 合规审查',
-  ],
+  phosphor: 'amber',
+  accent: '#ffbb67',
+  glow: 'rgba(255, 187, 103, 0.34)',
   colophon: '像素显示字体：Zpix (SolidZORO/zpix-pixel-font)',
 };
 

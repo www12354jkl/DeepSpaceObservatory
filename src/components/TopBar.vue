@@ -1,17 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import NebulaSpeedMenu from './NebulaSpeedMenu.vue';
 import { useFlight } from '@/composables/useFlight';
 import { useHud } from '@/composables/useHud';
 
 defineProps<{ showNebula: boolean }>();
 const nebulaSpeed = defineModel<number>('nebulaSpeed', { required: true });
-const modes = [
-  { speed: 0, label: 'Real Time' },
-  { speed: 1, label: 'Deep Time' },
-  { speed: 5, label: 'Time Lapse' },
-];
 
-const { toggleStarMap } = useFlight();
+const { currentWorld, toggleStarMap } = useFlight();
 const { hudMode, cycleHudMode } = useHud();
 
 const hudLabel = computed(() => {
@@ -39,6 +35,7 @@ const hudAriaLabel = computed(() => {
       <button
         type="button"
         class="brand-star"
+        :data-world="currentWorld"
         aria-label="Open Solar System Atlas"
         aria-haspopup="dialog"
         title="Open Star Map (M)"
@@ -84,20 +81,10 @@ const hudAriaLabel = computed(() => {
     </div>
 
     <div class="top-actions">
-      <label v-if="showNebula" class="nebula-mode map-trigger" title="Nebula · Observation speed">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-          <ellipse cx="12" cy="12" rx="11" ry="5" transform="rotate(-32 12 12)" />
-          <circle cx="12" cy="12" r="2" fill="currentColor" />
-          <circle cx="12" cy="12" r="8.5" stroke-dasharray="1 3" />
-        </svg>
-        <span>{{ modes.find(mode => mode.speed === nebulaSpeed)?.label }}</span>
-        <select v-model="nebulaSpeed" aria-label="Nebula observation speed" @keydown.stop>
-          <option v-for="mode in modes" :key="mode.speed" :value="mode.speed">{{ mode.label }}</option>
-        </select>
-      </label>
+      <NebulaSpeedMenu v-if="showNebula" v-model="nebulaSpeed" />
       <button
         type="button"
-        class="hud-trigger"
+        class="hud-trigger optical-control"
         :class="{
           'is-tactical': hudMode === 'tactical',
           'is-clean': hudMode === 'clean',
@@ -107,7 +94,13 @@ const hudAriaLabel = computed(() => {
         title="Cycle HUD Mode (H): Minimal / Tactical / Clean"
         @click="cycleHudMode()"
       >
-        <i class="hud-dot" aria-hidden="true" />
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <path class="sights" d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5" />
+          <circle v-if="hudMode !== 'clean'" cx="12" cy="12" r="4" />
+          <path v-if="hudMode === 'tactical'" d="M12 2v6m0 8v6M2 12h6m8 0h6" />
+          <path v-else-if="hudMode === 'clean'" d="M5 20L19 4" />
+          <circle v-else cx="12" cy="12" r=".8" fill="currentColor" />
+        </svg>
         <span class="hud-label-full">{{ hudLabel }}</span>
         <span class="hud-label-short" aria-hidden="true">{{ hudShortLabel }}</span>
         <kbd>H</kbd>
@@ -115,11 +108,18 @@ const hudAriaLabel = computed(() => {
 
       <button
         type="button"
-        class="map-trigger"
+        class="map-trigger optical-control"
         aria-haspopup="dialog"
         @click="toggleStarMap(true)"
       >
-        <i class="dot" aria-hidden="true" />
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <path class="route" d="M3 16 8 5 14 13 21 7M14 13l4 7" pathLength="1" />
+          <g fill="currentColor" stroke="none">
+            <circle cx="3" cy="16" r="1.8"/><circle cx="8" cy="5" r="1.8"/>
+            <circle cx="21" cy="7" r="1.8"/><circle cx="18" cy="20" r="1.4"/>
+            <path d="M14 8q.7 4.3 5 5-4.3.7-5 5-.7-4.3-5-5 4.3-.7 5-5"/>
+          </g>
+        </svg>
         Star Map
         <kbd>M</kbd>
       </button>
@@ -165,6 +165,22 @@ const hudAriaLabel = computed(() => {
   flex-shrink: 0;
 }
 
+.brand-star[data-world="saturn"] {
+  --emblem-hi: #fff9e9;
+  --emblem-mid: #eed59b;
+  --emblem-deep: #945729;
+}
+.brand-star[data-world="moon"] {
+  --emblem-hi: #fff;
+  --emblem-mid: #d9e4f2;
+  --emblem-deep: #68758b;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .brand-emblem stop { transition: stop-color .8s; }
+  .emblem-ring-back { transition: stroke .8s; }
+  .emblem-moon { transition: fill .8s; }
+}
+
 .brand-emblem {
   width: 24px;
   height: 24px;
@@ -201,234 +217,63 @@ const hudAriaLabel = computed(() => {
   flex-shrink: 0;
 }
 
-.hud-trigger,
-.map-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  flex-shrink: 0;
-  white-space: nowrap;
-  min-height: 36px;
-  padding: 6px 13px;
-  border: 1px solid #758aa454;
-  border-radius: 999px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.065), transparent 55%),
-    #080e19a8;
-  color: #d6e2f0;
-  font: 400 13.5px/1.2 var(--font-ui);
-  letter-spacing: 0.03em;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  transition:
-    border-color 200ms ease,
-    color 200ms ease,
-    box-shadow 220ms ease,
-    background-color 200ms ease,
-    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+.glyph {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  color: var(--accent);
 }
-
-.hud-trigger {
-  gap: 8px;
-  font-variant-numeric: tabular-nums;
+.hud-label-short { display: none; }
+.hud-trigger.is-clean { color: var(--text-muted); }
+.hud-trigger.is-tactical .glyph,
+.optical-control:is(:hover, :focus-visible) .glyph {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 65%, transparent));
 }
-
-.hud-label-short {
-  display: none;
-}
-
-.hud-trigger:hover,
-.map-trigger:hover,
-.hud-trigger:focus-visible,
-.map-trigger:focus-visible {
-  border-color: color-mix(in srgb, var(--accent) 82%, white 18%);
-  color: #fff;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    0 0 20px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-.hud-trigger:active,
-.map-trigger:active {
-  transform: scale(0.97);
-}
-
-.hud-trigger.is-tactical {
-  border-color: color-mix(in srgb, var(--accent) 84%, transparent);
-  background: color-mix(in srgb, var(--accent) 12%, #080e19cc);
-  color: #f3f9ff;
-  box-shadow:
-    0 0 18px color-mix(in srgb, var(--accent) 28%, transparent),
-    inset 0 0 10px color-mix(in srgb, var(--accent) 12%, transparent);
-}
-
-.hud-trigger.is-clean {
-  border-color: #758aa433;
-  color: var(--text-muted);
-}
-
-.hud-dot {
-  flex-shrink: 0;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--accent) 68%, transparent);
-  background: color-mix(in srgb, var(--accent) 32%, transparent);
-  transition: background-color 180ms ease, box-shadow 180ms ease, opacity 180ms ease;
-}
-
-.hud-trigger.is-tactical .hud-dot {
-  border-color: var(--accent);
-  background: var(--accent);
-  box-shadow: 0 0 8px var(--accent);
-}
-
-.hud-trigger.is-clean .hud-dot {
-  border-color: #758aa480;
-  background: transparent;
-  opacity: 0.55;
-}
-
-.dot {
-  flex-shrink: 0;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 8px var(--accent);
-}
-
-kbd {
-  padding: 1px 6px;
-  border: 1px solid #758aa452;
-  border-radius: 4px;
-  color: var(--text-muted);
-  font: 11px/1.3 var(--mono);
-}
-
-.hud-trigger.is-tactical kbd {
-  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
-  color: #dcebf9;
-}
-
-@media (max-width: 760px) {
-  .top-bar {
-    gap: 8px 10px;
-  }
-
-  .brand {
-    gap: 4px;
-  }
-
-  .brand-star {
-    width: 34px;
-    min-height: 34px;
-    margin-left: -6px;
-  }
-
-  .brand-emblem {
-    width: 21px;
-    height: 21px;
-  }
-
-  .brand-name {
-    font-size: 14px;
-    letter-spacing: 0.015em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .top-actions {
-    gap: 6px;
-  }
-
-  .hud-trigger,
-  .map-trigger {
-    gap: 6px;
-    min-height: 34px;
-    padding: 5px 10px;
-    font-size: 12.5px;
-  }
-
-  kbd {
-    display: none;
+@media (prefers-reduced-motion: no-preference) {
+  .sights { transform-origin: center; transition: transform .52s cubic-bezier(.16,.78,.18,1); }
+  .hud-trigger:is(:hover, :focus-visible) .sights { transform: scale(.8); }
+  .map-trigger:is(:hover, :focus-visible) .route {
+    stroke-dasharray: 1;
+    animation: chart .6s ease-out;
   }
 }
+@keyframes chart { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
-@media (max-width: 520px) {
-  .hud-label-full {
-    display: none;
-  }
-
-  .hud-label-short {
-    display: inline;
-  }
-}
-
-@media (max-width: 420px) {
-  .top-bar {
-    gap: 6px;
-  }
-
-  .brand-star {
-    width: 30px;
-    min-height: 30px;
-  }
-
-  .brand-name {
-    font-size: 13px;
-    letter-spacing: 0.01em;
-  }
-
-  .top-actions {
-    gap: 5px;
-  }
-
-  .hud-trigger,
-  .map-trigger {
-    gap: 5px;
-    padding: 5px 8.5px;
-    font-size: 12px;
-  }
-}
-
-.nebula-mode {
-  position: relative;
-  pointer-events: auto;
-}
-.nebula-mode svg { color: var(--accent, #a9d5ff); }
-.nebula-mode select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
-  color-scheme: dark;
-}
-.nebula-mode:focus-within { outline: 2px solid currentColor; outline-offset: 3px; }
-@media (min-width: 1041px) and (max-width: 1390px) {
+/* The compass occupies the middle third until it moves to the second row. */
+@media (1040px < width <= 1520px) {
   .top-actions:has(.nebula-mode) kbd { display: none; }
+  .optical-control { padding-inline: 10px; gap: 6px; }
 }
-@media (max-width: 1210px) {
-  .nebula-mode span { display: none; }
-  .nebula-mode.map-trigger { padding-inline: 7px; }
+@media (max-width: 760px) {
+  .top-bar { gap: 10px; }
+  .brand { gap: 4px; }
+  .brand-star { width: 34px; margin-left: -6px; }
+  .brand-emblem { width: 21px; height: 21px; }
+  .brand-name { font-size: 14px; letter-spacing: .015em; white-space: normal; text-wrap: balance; }
+  .top-actions { gap: 6px; }
+  .optical-control { padding-inline: 9px; font-size: 13px; gap: 6px; }
+  kbd { display: none; }
 }
-@media (max-width: 460px) {
-  .brand-name { white-space: normal; text-wrap: balance; }
+@media (max-width: 530px), (1040px < width <= 1390px) {
+  .hud-label-full { display: none; }
+  .hud-label-short { display: inline; }
+}
+@media (max-width: 480px) {
+  .top-bar { gap: 5px; }
+  .brand-star { width: 30px; }
+  .brand-name { font-size: 13px; letter-spacing: .01em; }
+  .top-actions { gap: 5px; }
+  .optical-control { font-size: 12px; gap: 4px; padding-inline: 7px; }
+  .glyph { width: 17px; height: 17px; }
+}
+@media (max-width: 375px) {
+  .hud-trigger .glyph, .map-trigger .glyph { display: none; }
+  .hud-trigger { min-width: 42px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .nebula-mode.map-trigger { display: none; }
-  .brand-emblem,
-  .hud-trigger,
-  .map-trigger,
-  .hud-dot {
-    transition: none;
-  }
-  .hud-trigger:active,
-  .map-trigger:active {
-    transform: none;
-  }
+  .brand-emblem { transition: none; }
 }
 </style>

@@ -508,16 +508,16 @@ onBeforeUnmount(() => {
       </section>
     </template>
     <button
-      class="return"
+      class="return optical-control"
       @pointermove="sheen.onPointerMove"
       @pointerleave="sheen.onPointerLeave"
       @click="closeDetail"
     >
-      <span class="plaque-surface" aria-hidden="true" />
-      <span class="plaque-sweep" aria-hidden="true" />
-      <span class="return-arrow" aria-hidden="true">←</span>
-      <span class="return-label">Return to Orbit</span>
-      <span class="plaque-sep" aria-hidden="true" />
+      <span class="optical-sheen" aria-hidden="true" />
+      <svg class="return-arrow" width="22" height="16" viewBox="0 0 22 16" aria-hidden="true">
+        <path d="M20 8H2m6-5L2 8l6 5" fill="none" stroke="currentColor" stroke-width="1.25" />
+      </svg>
+      Return to Orbit
       <kbd>Esc</kbd>
     </button>
   </main>
@@ -985,158 +985,17 @@ strong {
   position: absolute;
   right: var(--gutter);
   bottom: 8%;
-  isolation: isolate;
-  display: inline-flex;
-  align-items: center;
+  min-height: 44px;
+  padding: 6px 15px;
   gap: 11px;
-  padding: 11px 16px 11px 15px;
+  font-size: 15.5px;
   color: #fff1d4;
-  font: 400 15.5px/1.2 var(--font-ui);
-  letter-spacing: 0.03em;
-  text-shadow: 0 1px 6px rgba(3, 6, 12, 0.85);
-  filter: drop-shadow(0 10px 26px rgba(0, 0, 0, 0.56));
 }
-.plaque-surface {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  pointer-events: none;
-  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
-  background: linear-gradient(
-    135deg,
-    rgba(255, 236, 190, 0.78) 0%,
-    rgba(226, 184, 114, 0.34) 38%,
-    rgba(164, 130, 82, 0.22) 68%,
-    rgba(255, 226, 166, 0.62) 100%
-  );
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  transition: background 240ms ease;
-}
-.plaque-surface::before {
-  content: '';
-  position: absolute;
-  inset: 1px;
-  clip-path: polygon(
-    9.4px 0,
-    100% 0,
-    100% calc(100% - 9.4px),
-    calc(100% - 9.4px) 100%,
-    0 100%,
-    0 9.4px
-  );
-  background:
-    linear-gradient(180deg, rgba(255, 238, 198, 0.09) 0%, transparent 46%),
-    linear-gradient(148deg, rgba(24, 20, 17, 0.86) 0%, rgba(7, 10, 16, 0.92) 66%, rgba(16, 14, 18, 0.88) 100%);
-}
-.plaque-surface::after {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 16px;
-  top: 1px;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(255, 246, 220, 0.82), rgba(255, 226, 168, 0.18) 58%, transparent);
-  opacity: 0.72;
-  transition: opacity 240ms ease;
-}
-.plaque-sweep {
-  position: absolute;
-  inset: 1px;
-  z-index: -1;
-  pointer-events: none;
-  overflow: hidden;
-  clip-path: polygon(
-    9.4px 0,
-    100% 0,
-    100% calc(100% - 9.4px),
-    calc(100% - 9.4px) 100%,
-    0 100%,
-    0 9.4px
-  );
-}
-.plaque-sweep::before {
-  content: '';
-  position: absolute;
-  inset: -45% -25%;
-  width: 44%;
-  background: linear-gradient(108deg, transparent 20%, rgba(255, 238, 198, 0.17) 50%, transparent 80%);
-  transform: translate3d(-170%, 0, 0) skewX(-18deg);
-  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.plaque-sweep::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    165px circle at var(--mx, 50%) var(--my, 50%),
-    rgba(255, 224, 162, 0.24),
-    transparent 70%
-  );
-  opacity: var(--sheen, 0);
-  transition: opacity 220ms ease;
-}
-.plaque-sep {
-  width: 1px;
-  height: 14px;
-  background: linear-gradient(180deg, transparent, rgba(248, 211, 148, 0.45), transparent);
-}
-.return-arrow {
-  display: inline-block;
-  color: #f8d394;
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), color 220ms ease;
-}
-.return:hover,
-.return:focus-visible {
-  color: #fff9eb;
-  filter:
-    drop-shadow(0 12px 30px rgba(0, 0, 0, 0.62))
-    drop-shadow(0 0 22px rgba(248, 211, 148, 0.28));
-}
-.return:is(:hover, :focus-visible) .plaque-surface {
-  background: linear-gradient(
-    135deg,
-    rgba(255, 244, 214, 0.98) 0%,
-    rgba(248, 211, 148, 0.54) 40%,
-    rgba(216, 174, 108, 0.36) 70%,
-    rgba(255, 236, 190, 0.88) 100%
-  );
-}
-.return:is(:hover, :focus-visible) .plaque-surface::after {
-  opacity: 1;
-}
-.return:is(:hover, :focus-visible) .plaque-sweep::before {
-  transform: translate3d(340%, 0, 0) skewX(-18deg);
-}
-.return:is(:hover, :focus-visible) .return-arrow {
-  color: #fff4d8;
-  transform: translate3d(-3px, 0, 0);
-}
-.return:is(:hover, :focus-visible) kbd {
-  border-color: rgba(255, 234, 184, 0.64);
-  color: #fff4d8;
-  background: linear-gradient(180deg, rgba(255, 236, 190, 0.16), rgba(10, 12, 18, 0.62));
-}
-.return:focus-visible {
-  outline: none;
-  filter:
-    drop-shadow(0 0 1.5px #ffe8b8)
-    drop-shadow(0 0 16px rgba(248, 211, 148, 0.48));
-}
-.return:active {
-  transform: scale(0.975);
-}
-kbd {
-  font: 10px/1 var(--mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #f6d59b;
-  border: 1px solid rgba(248, 211, 148, 0.34);
-  border-radius: 2px;
-  padding: 4px 6px;
-  background: linear-gradient(180deg, rgba(255, 235, 190, 0.09), rgba(6, 9, 14, 0.56));
-  box-shadow: inset 0 1px 0 rgba(255, 242, 210, 0.16);
-  transition: border-color 220ms ease, color 220ms ease, background 220ms ease;
+.return-arrow, .return kbd { color: var(--accent); }
+.return kbd { border-color: var(--rim); }
+@media (prefers-reduced-motion: no-preference) {
+  .return-arrow { transition: transform .24s; }
+  .return:is(:hover, :focus-visible) .return-arrow { transform: translateX(-3px); }
 }
 .distribution {
   position: absolute;
@@ -1365,24 +1224,14 @@ kbd {
   .arc-stroke,
   .mix-item,
   .metrics > div::after,
-  .plaque-surface,
-  .plaque-surface::after,
-  .plaque-sweep::before,
-  .return-arrow,
   .series-chip .chip-arrow,
   .catalogue::before,
   .row-action,
   .list i,
-  kbd,
   button {
     transition: none;
   }
-  .plaque-sweep::before {
-    display: none;
-  }
   button:active,
-  .return:active,
-  .return:is(:hover, :focus-visible) .return-arrow,
   .series-chip:is(:hover, :focus-visible):not(:disabled) .chip-arrow,
   .list button:active:not(:disabled) {
     transform: none;

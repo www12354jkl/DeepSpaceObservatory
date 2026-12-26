@@ -239,6 +239,24 @@ function iconPaths(kind: MarsTopologyNode['icon']): readonly string[] {
   }
 }
 
+const probeIndex = computed(() => nodes.value.findIndex(node => node.id === activeNode.value));
+
+function stepProbe(direction: number) {
+  if (showPreview.value) return;
+  const count = nodes.value.length;
+  const index = probeIndex.value < 0 ? (direction > 0 ? 0 : count - 1)
+    : (probeIndex.value + direction + count) % count;
+  const node = nodes.value[index];
+  if (!node) return;
+  hovered.value = null;
+  pinned.value = node.id;
+  const target = graph.value?.querySelectorAll<SVGGElement>('.topology-node')[index];
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: 'nearest' });
+}
+
+defineExpose({ stepProbe });
+
 function pinNode(id: string) {
   pinned.value = pinned.value === id ? null : id;
 }
@@ -301,7 +319,7 @@ function pinNode(id: string) {
                 :style="{ '--draw-delay': `${index * 12}ms` }"
                 :data-edge="edge.id"
                 :d="edge.d"
-                pathLength="1"
+                :pathLength="edge.kind === 'async' ? undefined : 1"
                 :marker-end="`url(#${edge.kind === 'async' ? arrowAsyncId : arrowId})`"
               />
               <circle v-if="animate" class="topology-packet" :class="edge.kind" :r="project.signalKind === 'wave' ? 2.8 : 2.4">
@@ -330,7 +348,7 @@ function pinNode(id: string) {
               @keydown.enter.prevent="pinNode(node.id)"
               @keydown.space.prevent="pinNode(node.id)"
             >
-              <rect class="node-surface" :x="-nodeWidth / 2" :y="-nodeHeight / 2" :width="nodeWidth" :height="nodeHeight" rx="7" />
+              <rect class="node-surface" :x="-nodeWidth / 2" :y="-nodeHeight / 2" :width="nodeWidth" :height="nodeHeight" rx="2" />
               <g class="node-icon" :transform="`translate(0 ${compact ? -14 : -11})`" fill="none" stroke-width="1.25" stroke-linecap="square" stroke-linejoin="miter">
                 <path v-for="(p, idx) in iconPaths(node.icon)" :key="idx" :d="p" />
               </g>
@@ -351,7 +369,10 @@ function pinNode(id: string) {
           </div>
         </div>
 
-        <p class="topology-description" aria-live="polite">{{ footerDescription }}</p>
+        <p class="topology-description" aria-live="polite">
+          <span v-if="!compact && probeIndex >= 0" class="probe-label" :key="activeNode ?? undefined">PROBE {{ probeIndex + 1 }}/{{ nodes.length }}</span>
+          {{ footerDescription }}
+        </p>
       </template>
     </section>
 
@@ -620,7 +641,7 @@ function pinNode(id: string) {
   fill: rgba(13, 10, 9, 0.84);
   stroke: color-mix(in srgb, var(--scope-accent) 82%, transparent);
   stroke-width: 1.25;
-  transition: fill 150ms ease, stroke 150ms ease, stroke-width 150ms ease;
+  transition: stroke 100ms steps(2);
 }
 
 .node-icon {
@@ -653,10 +674,20 @@ function pinNode(id: string) {
 }
 
 .topology-node:is(.is-active, :focus-visible) .node-surface {
-  fill: color-mix(in srgb, var(--scope-accent) 16%, rgba(16, 11, 9, 0.88));
+  fill: var(--scope-accent);
   stroke: color-mix(in srgb, var(--scope-accent) 96%, #fff);
   stroke-width: 1.85;
   filter: drop-shadow(0 0 6px color-mix(in srgb, var(--scope-accent) 52%, transparent));
+}
+
+.topology-node:is(.is-active, :focus-visible) text { fill: #15110d; }
+.topology-node:is(.is-active, :focus-visible) .node-icon { stroke: #15110d; }
+.probe-label {
+  display: inline-block;
+  background: var(--scope-accent);
+  color: #15110d;
+  padding: 1px 5px;
+  font: 12px/1.3 var(--mono);
 }
 
 .is-drawing .topology-node {
@@ -741,6 +772,14 @@ function pinNode(id: string) {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .is-drawing .topology-edge.is-active {
+    transition: stroke-width 125ms steps(2), opacity 125ms steps(2);
+  }
+  .is-drawing .topology-node.is-active .node-surface {
+    animation: probe-latch 125ms steps(2);
+  }
+  .probe-label { animation: probe-latch 125ms steps(2); }
+  @keyframes probe-latch { from { filter: brightness(1.65); } }
   .crt-cursor {
     animation: crt-blink 1.05s steps(2, start) infinite;
   }
@@ -757,6 +796,7 @@ function pinNode(id: string) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .node-surface, .topology-edge { transition: none; }
   .is-drawing .topology-edge,
   .is-drawing .topology-node {
     animation: none;

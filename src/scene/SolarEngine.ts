@@ -81,7 +81,7 @@ export interface SolarEngineCallbacks {
   onEarthriseClick?: () => void;
   onPlanetClick?: () => void;
   onUranusSatellites?: (points: ScreenPoint[]) => void;
-  onUranusTimeline?: (points: TimelinePoint[]) => void;
+  onUranusChapters?: (projection: RingProjection | null) => void;
   onSurveyZoom?: (progress: number) => void;
   onMoonBeacons?: (points: MoonBeaconPoint[]) => void;
   onMarsTargets?: (points: MarsTargetPoint[]) => void;
@@ -90,7 +90,8 @@ export interface SolarEngineCallbacks {
   onMarsError?: (message: string | null) => void;
 }
 
-export interface TimelinePoint { x: number; y: number }
+interface RingPoint { x: number; y: number }
+export interface RingProjection { points: RingPoint[]; center: RingPoint; pole: RingPoint }
 
 export interface MoonBeaconPoint {
   id: LunarLabId;
@@ -145,19 +146,20 @@ const LUNAR_BEACON_LOCAL = LUNAR_LABS.map((lab) => {
 
 // 3 颗莎士比亚外链冰卫星：共面分布在天王星竖环外侧的深空轨道（约 12~16px 写实 3D 迷你冰月）
 const URANUS_MOON_ORBIT_RADIUS = 1.94;
-const URANUS_TIMELINE_RADIUS = 1.735;
+const URANUS_CHAPTER_RADIUS = 1.735;
 // Angles on the right-hand arc as seen from Uranus's detail dock.
-const uranusTimelineAngles = [39, 4, -34].map(THREE.MathUtils.degToRad);
+const uranusChapterAngles = [46, 22, -9, -40].map(THREE.MathUtils.degToRad);
 const uranusMoonSpecs = [
-  { phase: 138, size: 0.043, ice: 0xd0f0f4 }, // Titania · GitHub（左上深空）
-  { phase: 38, size: 0.039, ice: 0xe2f8fa },  // Ariel · Email（右上深空）
-  { phase: -44, size: 0.035, ice: 0xbce6ee }, // Miranda · Colophon（右下深空）
+  { dock: 52, phase: 138, size: 0.043, ice: 0xd0f0f4 }, // Titania · GitHub（左上深空）
+  { dock: 2, phase: 38, size: 0.039, ice: 0xe2f8fa },  // Ariel · Email（右上深空）
+  { dock: -49, phase: -44, size: 0.035, ice: 0xbce6ee }, // Miranda · Colophon（右下深空）
 ];
 
 interface UranusMoon {
   mesh: THREE.Mesh;
   radius: number;
   phase: number;
+  dock: number;
 }
 
 interface SceneWorld {
@@ -379,15 +381,18 @@ export class SolarEngine {
   private lastMoonBeaconsSent = false;
   private readonly ringSunDirection = new THREE.Vector3();
   private uranusRings: THREE.Mesh | null = null;
+  private readonly uranusAxis = new THREE.Vector3();
+  private readonly north = new THREE.Vector3(0, 1, 0);
   private readonly ringTimelineDirection = new THREE.Vector2();
   private readonly ringClock = { value: 0 };
   private readonly ringStrength = { value: 1 };
   private readonly ringTimelineStrength = { value: 0 };
-  private readonly timelinePoint = new THREE.Vector3();
-  private readonly timelineCameraPosition = new THREE.Vector3();
-  private timelineAngle = uranusTimelineAngles[2];
-  private targetTimelineAngle = this.timelineAngle;
-  private timelineViewport = '';
+  private readonly chapterPoint = new THREE.Vector3();
+  private readonly chapterCameraPosition = new THREE.Vector3();
+  private chapterAngle = uranusChapterAngles[0];
+  private chapterSpin = 0;
+  private targetChapterAngle = this.chapterAngle;
+  private chapterViewport = '';
   private readonly satellitePoint = new THREE.Vector3();
   private readonly satelliteRay = new THREE.Vector3();
   private readonly uranusOffset = new THREE.Vector3();
@@ -1242,7 +1247,7 @@ export class SolarEngine {
     });
     const rings = new THREE.Mesh(geometry, material);
     this.uranusRings = rings;
-    // 66° 侧视倾角呈现修长优雅的近竖直三维椭圆（无论封面右停或详情左移都保持精致透视）
+    // The cover sees the rings nearly edge-on. The reading dock opens their right arc.
     rings.rotation.set(THREE.MathUtils.degToRad(-6), THREE.MathUtils.degToRad(66), world.tilt, 'ZYX');
     const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(rings.quaternion);
     globe.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
@@ -1289,7 +1294,7 @@ export class SolarEngine {
 
     const geometry = new THREE.SphereGeometry(1, 24, 18);
     this.geometries.push(geometry);
-    this.uranusMoons = uranusMoonSpecs.map(({ phase, size, ice }, index) => {
+    this.uranusMoons = uranusMoonSpecs.map(({ phase, dock, size, ice }, index) => {
       const material = new THREE.ShaderMaterial({
         uniforms: {
           light: this.lightUniform,
@@ -1303,7 +1308,7 @@ export class SolarEngine {
       mesh.scale.setScalar(size);
       this.materials.push(material);
       this.uranusMoonsGroup.add(mesh);
-      return { mesh, radius: URANUS_MOON_ORBIT_RADIUS, phase: THREE.MathUtils.degToRad(phase) };
+      return { mesh, radius: URANUS_MOON_ORBIT_RADIUS, phase: THREE.MathUtils.degToRad(phase), dock: THREE.MathUtils.degToRad(dock) };
     });
     this.uranusMoonsGroup.visible = false;
     group.add(this.uranusMoonsGroup);
@@ -1395,10 +1400,13 @@ export class SolarEngine {
     this.satellitesPaused = paused;
   }
 
-  setUranusMilestone(index: number): void {
-    const angle = uranusTimelineAngles[index];
+  setUranusChapter(index: number): void {
+    const angle = uranusChapterAngles[index];
     if (angle === undefined) return;
-    this.targetTimelineAngle = angle;
+    if (this.detailMode && !this.motionQuery.matches) {
+      this.chapterSpin = THREE.MathUtils.clamp(this.chapterSpin + this.targetChapterAngle - angle, -.8, .8);
+    }
+    this.targetChapterAngle = angle;
     if (this.motionQuery.matches) this.render(0);
   }
 
@@ -2082,14 +2090,14 @@ export class SolarEngine {
       : desktopZoom;
     const detailZoom = compact
       ? (moon ? Math.min(0.30, aspect * 0.58) : Math.min(0.235, aspect * 0.47))
-      : (moon ? Math.min(0.52, aspect * .34) : 0.55);
+      : (moon ? Math.min(0.52, aspect * .34) : Math.min(.61, aspect * .345));
     const saturn = worldIdx === 4;
     const zoom = saturn ? (compact ? Math.min(.43, aspect * .82) : Math.min(.93, aspect * .56))
       : lerp(coverZoom, detailZoom, d);
     const frame = world.radius / zoom;
     const coverX = compact ? (uranus || moon ? 0.0 : 0.17) : earth ? 0.78 : uranus ? 0.41 : moon ? 0.45 : 0.72;
     const coverY = compact ? (uranus ? -0.58 : moon ? -0.44 : -0.29) : earth ? 0.27 : uranus ? 0.02 : moon ? -0.02 : 0.11;
-    const detailX = compact ? 0 : (moon ? -0.55 : -0.82);
+    const detailX = compact ? 0 : (moon ? -0.55 : -0.81);
     const detailY = compact ? (moon ? -0.58 : -0.63) : 0.02;
     const offset = (saturn ? (compact ? .05 : .63) : lerp(coverX, detailX, d)) * aspect;
     const offsetY = saturn ? (compact ? -.29 : -.057) : lerp(coverY, detailY, d);
@@ -2532,11 +2540,27 @@ export class SolarEngine {
     if (this.worldGroups[4].visible || leavingRing) this.saturn?.update(this.camera, this.ringSunDirection, dt, this.motionQuery.matches, this.nearRing);
     if (!this.motionQuery.matches && (flying || this.destination === 2)) this.ringClock.value += dt;
     this.ringStrength.value = 1 - .75 * this.detailPosition;
-    this.updateUranusTimeline(dt, !compact && aspect >= 1.1 && !flying &&
-      this.logicalWorld === 'uranus' && this.detailMode && this.detailPosition > 0.999 &&
+    const rings = this.uranusRings;
+    const globe = this.globes[2];
+    if (rings && globe && this.worldGroups[2]?.visible) {
+      const view = compact ? 0 : this.detailPosition;
+      const inclination = THREE.MathUtils.degToRad(66 - 30 * view);
+      if (rings.rotation.y !== inclination) {
+        rings.rotation.x = THREE.MathUtils.degToRad(-6 - .78 * view);
+        rings.rotation.y = inclination;
+        this.uranusAxis.set(0, 0, 1).applyQuaternion(rings.quaternion);
+        globe.quaternion.setFromUnitVectors(this.north, this.uranusAxis);
+        globe.rotateY(this.uranusSpinAngle);
+      }
+    }
+    this.updateUranusChapters(dt, !compact && aspect >= 1.1 && !flying &&
+      this.logicalWorld === 'uranus' && this.detailMode && this.detailPosition === 1 &&
       !this.dragInteractiveBlocked);
     if (flying || this.destination === 2) {
-      const spinStep = dt * 0.04;
+      if (!this.detailMode || flying || this.motionQuery.matches) this.chapterSpin = 0;
+      const turn = this.chapterSpin * (1 - Math.exp(-dt * 5));
+      this.chapterSpin -= turn;
+      const spinStep = this.motionQuery.matches ? 0 : dt * 0.04 + turn;
       this.globes[2]?.rotateY(spinStep);
       this.uranusSpinAngle += spinStep;
     }
@@ -2655,12 +2679,12 @@ export class SolarEngine {
     this.currentSaturnBlend = saturnBlend;
     this.currentSpacePan = spacePan;
     if (flying) this.railPosition = lerp(this.railFrom, this.railTo, s);
-    if (this.logicalWorld === 'uranus' && !this.satellitesPaused) this.satelliteElapsed += dt;
+    if (this.logicalWorld === 'uranus' && !this.satellitesPaused && !this.motionQuery.matches) this.satelliteElapsed += dt;
     // 移动端同步隐藏 3D 卫星组，防止小屏下球体误入标题区域
     this.uranusMoonsGroup.visible = !compact && this.logicalWorld === 'uranus' && !flying &&
-      !this.dragInteractiveBlocked && !this.detailMode && this.detailPosition < 0.001;
+      !this.dragInteractiveBlocked;
     if (this.uranusMoonOrbitMat) {
-      const targetOrbitOpacity = this.satellitesPaused ? 0.34 : 0.11;
+      const targetOrbitOpacity = (this.satellitesPaused ? 0.34 : 0.11) * (1 - this.detailPosition);
       const k = dt > 0 ? 1 - Math.exp(-dt * 10) : 1;
       this.uranusMoonOrbitMat.opacity += (targetOrbitOpacity - this.uranusMoonOrbitMat.opacity) * k;
     }
@@ -2923,34 +2947,38 @@ export class SolarEngine {
     this.detailDrift.y = lerp(this.detailDrift.y, trackPointer ? this.detailPointer.y : 0, response);
   }
 
-  private updateUranusTimeline(dt: number, visible: boolean): void {
+  private updateUranusChapters(dt: number, visible: boolean): void {
     this.ringTimelineStrength.value = Number(visible);
     if (!visible) {
-      if (this.timelineViewport) this.callbacks.onUranusTimeline?.([]);
-      this.timelineViewport = '';
+      if (this.chapterViewport) this.callbacks.onUranusChapters?.(null);
+      this.chapterViewport = '';
       return;
     }
-    const response = dt > 0 ? 1 - Math.exp(-dt * 10) : 1;
-    this.timelineAngle = lerp(this.timelineAngle, this.targetTimelineAngle, response);
-    this.ringTimelineDirection.set(Math.cos(this.timelineAngle), Math.sin(this.timelineAngle));
+    const response = dt > 0 && !this.motionQuery.matches ? 1 - Math.exp(-dt * 10) : 1;
+    this.chapterAngle = lerp(this.chapterAngle, this.targetChapterAngle, response);
+    this.ringTimelineDirection.set(Math.cos(this.chapterAngle), Math.sin(this.chapterAngle));
 
     const rings = this.uranusRings;
     const viewport = `${window.innerWidth}x${window.innerHeight}`;
-    const sameProjection = this.timelineViewport === viewport &&
-      this.timelineCameraPosition.distanceToSquared(this.camera.position) < 0.00000016;
-    if (!rings || sameProjection || !this.callbacks.onUranusTimeline) return;
-    this.timelineViewport = viewport;
-    this.timelineCameraPosition.copy(this.camera.position);
+    const sameProjection = this.chapterViewport === viewport &&
+      this.chapterCameraPosition.distanceToSquared(this.camera.position) < 0.00000016;
+    if (!rings || sameProjection || !this.callbacks.onUranusChapters) return;
+    this.chapterViewport = viewport;
+    this.chapterCameraPosition.copy(this.camera.position);
     this.camera.updateMatrixWorld();
-    const points = uranusTimelineAngles.map((angle) => {
-      this.timelinePoint.set(Math.cos(angle) * URANUS_TIMELINE_RADIUS, Math.sin(angle) * URANUS_TIMELINE_RADIUS, 0);
-      rings.localToWorld(this.timelinePoint).project(this.camera);
+    const project = (x: number, y: number, z: number) => {
+      rings.localToWorld(this.chapterPoint.set(x, y, z)).project(this.camera);
       return {
-        x: (this.timelinePoint.x + 1) * window.innerWidth / 2,
-        y: (1 - this.timelinePoint.y) * window.innerHeight / 2,
+        x: (this.chapterPoint.x + 1) * window.innerWidth / 2,
+        y: (1 - this.chapterPoint.y) * window.innerHeight / 2,
       };
+    };
+    this.callbacks.onUranusChapters({
+      center: project(0, 0, 0),
+      pole: project(0, 0, 1),
+      points: uranusChapterAngles.map(angle =>
+        project(Math.cos(angle) * URANUS_CHAPTER_RADIUS, Math.sin(angle) * URANUS_CHAPTER_RADIUS, 0)),
     });
-    this.callbacks.onUranusTimeline(points);
   }
 
   private updateUranusMoons(projectLabels: boolean): void {
@@ -2959,6 +2987,12 @@ export class SolarEngine {
       moon.mesh.position
         .set(Math.cos(angle) * moon.radius, Math.sin(angle) * moon.radius, 0)
         .applyQuaternion(this.uranusMoonOrbitQuat);
+      // Gather the moons into a slow, shallow arc between the limb and the index.
+      if (this.detailPosition > 0) {
+        const dock = moon.dock + .074 * Math.sin(angle * 2);
+        this.satellitePoint.set(1.22 * Math.cos(dock), 1.22 * Math.sin(dock), 0);
+        moon.mesh.position.lerp(this.satellitePoint, this.detailPosition);
+      }
       moon.mesh.rotation.y = angle;
     }
     if (!projectLabels || !this.callbacks.onUranusSatellites) return;
@@ -2996,7 +3030,7 @@ export class SolarEngine {
         diameter,
         side,
         visible: depth > 0 && !occulted && z > -1 && z < 1 &&
-          px > 140 && px < window.innerWidth - margin && py > 56 && py < window.innerHeight - margin,
+          px > (this.detailMode ? margin : 140) && px < window.innerWidth - margin && py > 56 && py < window.innerHeight - margin,
       };
     });
     this.callbacks.onUranusSatellites(points);

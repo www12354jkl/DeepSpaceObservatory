@@ -1,0 +1,136 @@
+/* Chamfer the two optical layers, leaving the hit area and focus outline intact. */
+.optical-control {
+  --cut: 8px;
+  --rim: color-mix(in srgb, var(--accent) 32%, transparent);
+  --glass: #07101ec9;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 0;
+  font: 400 14px/1.2 var(--font-ui);
+  letter-spacing: .025em;
+  white-space: nowrap;
+  color: #e3ebf8;
+  cursor: pointer;
+}
+.optical-control::before, .optical-control::after, .optical-control .optical-sheen {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
+}
+.optical-control::before {
+  inset: 0;
+  z-index: -2;
+  background:
+    linear-gradient(var(--accent) 0 0) left top / 11px 1px no-repeat,
+    linear-gradient(var(--accent) 0 0) right bottom / 11px 1px no-repeat,
+    var(--rim);
+}
+.optical-control::after, .optical-control .optical-sheen {
+  inset: 1px;
+  --cut: 7.4px;
+  z-index: -1;
+}
+.optical-control::after {
+  background:
+    linear-gradient(112deg, transparent 40%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%) 100% 0 / 320% 100% no-repeat,
+    linear-gradient(160deg, #ffffff10, transparent 60%), var(--glass);
+}
+.optical-control kbd {
+  padding: 2px 4px;
+  font: 11px/1 var(--mono);
+  border: 1px solid #b8d5ff40;
+  color: #b2c2d6;
+}
+.optical-control:is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"], .is-tactical) {
+  --rim: color-mix(in srgb, var(--accent) 81%, transparent);
+  --glass: color-mix(in srgb, var(--accent) 10%, #050d1c);
+  color: white;
+}
+.optical-control:active { --glass: color-mix(in srgb, var(--accent) 24%, #050d1c); }
+.optical-control.compact {
+  --cut: 5px;
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.optical-control.compact::after { --cut: 4.4px; }
+
+/* Larger orbit-to-surface and laboratory actions. */
+.optical-control.destination-link {
+  --rim: color-mix(in srgb, var(--accent) 52%, transparent);
+  --glass: color-mix(in srgb, var(--accent) 7%, #050b16ed);
+  min-height: 50px;
+  padding: 6px 17px 6px 11px;
+  gap: 12px;
+  color: color-mix(in srgb, var(--accent) 40%, white);
+  font-size: 17px;
+  text-decoration: none;
+  text-shadow: none;
+}
+.destination-link svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  color: var(--accent);
+}
+.destination-link .insignia {
+  width: 36px;
+  height: 36px;
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 30%, transparent));
+}
+.destination-link .destination-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 13px;
+  margin-left: 3px;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  color: var(--accent);
+  font: 10px/1.4 var(--mono);
+  letter-spacing: .11em;
+}
+.destination-link:is(:hover, :focus-visible) {
+  --rim: var(--accent);
+  --glass: color-mix(in srgb, var(--accent) 15%, #050b16ed);
+  color: white;
+}
+@media (max-width: 760px) {
+  .optical-control.destination-link {
+    min-height: 44px;
+    padding: 4px 13px 4px 9px;
+    gap: 9px;
+    font-size: 16px;
+  }
+  .destination-link .insignia { width: 32px; height: 32px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .optical-control .optical-sheen {
+    background: radial-gradient(115px circle at var(--mx, 50%) var(--my, 50%), var(--accent), transparent);
+    opacity: calc(var(--sheen, 0) * .18);
+    transition: opacity .22s;
+  }
+  .optical-control { transition: transform .16s, color .22s; }
+  .optical-control::before, .optical-control::after { transition: background-color .24s; }
+  .optical-control:is(:hover, :focus-visible)::after {
+    animation: optical-sweep .65s both;
+  }
+  .optical-control:active { transform: scale(.96); }
+}
+@keyframes optical-sweep { to { background-position: 0 0; } }
+@media (forced-colors: active) {
+  .optical-control { border: 1px solid ButtonText; }
+  .optical-control:is([aria-pressed="true"], .is-tactical) { border-color: Highlight; }
+}

@@ -49,6 +49,7 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
         type="button"
         class="rail-node"
         :class="['is-' + planet.key]"
+        :style="{ '--destination': planet.accent }"
         :disabled="!sceneReady"
         :aria-pressed="currentWorld === planet.key"
         :aria-current="currentWorld === planet.key ? 'page' : undefined"
@@ -58,6 +59,9 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
         @focus="handleNodeHover(planet.key, true)"
         @blur="handleNodeHover(planet.key, false)"
       >
+        <svg class="target" viewBox="0 0 42 26" fill="none" stroke="currentColor" aria-hidden="true">
+          <path d="M10 4H5v5m27-5h5v5M5 17v5h5m27-5v5h-5" />
+        </svg>
         <span class="node-name">{{ planet.name }}</span>
         <span class="node-sub">{{ planet.section }}</span>
       </button>
@@ -125,11 +129,17 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
 }
 
 .rail-moon i {
-  width: 6px;
-  height: 6px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
+  box-shadow: inset 3px -1px #b8cce3;
   border: 1px solid #9cb4d199;
   background: #141f30;
+}
+
+.rail-moon:is(:hover, :focus-visible) { color: #e2efff; }
+.rail-moon:is(:hover, :focus-visible) i {
+  box-shadow: inset 0 0 0 5px #e8f5ff, 0 0 10px #b8deff99;
 }
 
 .rail {
@@ -179,25 +189,42 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
 .rail-node::before {
   content: "";
   align-self: center;
-  width: 10px;
-  height: 10px;
-  border: 1px solid #9cb4d1;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
-  background: #101927;
+  border: 1px solid color-mix(in srgb, var(--destination) 72%, transparent);
+  background: radial-gradient(circle at 30% 24%, color-mix(in srgb, var(--destination) 54%, #112237), #101927 69%);
 }
-
-.rail-node[aria-pressed="true"] {
-  color: var(--accent);
+.rail-node.is-mars::before { width: 10px; height: 10px; }
+.target {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  width: 42px;
+  height: 26px;
+  translate: -50% 0;
+  color: var(--destination);
+  opacity: 0;
+  transform: scale(1.42);
+  pointer-events: none;
 }
-
-.rail-node.is-saturn::before {
-  border-color: #697887;
+.rail-node:is([aria-current], :focus-visible), .rail-node:not(:disabled):hover {
+  color: var(--destination);
 }
-
-.rail-node:is(.is-saturn, .is-uranus)[aria-pressed="true"]::before {
-  border-color: var(--accent);
-  background: #edf7ff;
-  box-shadow: 0 0 10px 2px var(--accent);
+.rail-node[aria-current] .target {
+  transform: scale(.9);
+  opacity: .74;
+}
+.rail-node:not(:disabled):is(:hover, :focus-visible) .target {
+  transform: scale(1);
+  opacity: 1;
+  filter: drop-shadow(0 0 3px var(--destination));
+}
+.rail-node:not(:disabled):is(:hover, :focus-visible)::before {
+  box-shadow: 0 0 12px color-mix(in srgb, var(--destination) 58%, transparent);
+}
+.rail-node:not(:disabled):is(:hover, :focus-visible) .node-sub {
+  color: color-mix(in srgb, var(--destination) 68%, white);
 }
 
 .rail-node:is(.is-saturn, .is-uranus)::after {
@@ -205,16 +232,16 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
   position: absolute;
   top: 18px;
   left: 50%;
-  width: 20px;
-  height: 6px;
-  border: 1px solid #8a95a380;
+  width: 23px;
+  height: 7px;
+  border: 1px solid color-mix(in srgb, var(--destination) 72%, transparent);
   border-radius: 50%;
   transform: translate(-50%, -50%) rotate(-18deg);
   pointer-events: none;
 }
 
 .rail-node.is-uranus::after {
-  border-color: #9cd8dbac;
+  width: 20px;
   transform: translate(-50%, -50%) rotate(82deg);
 }
 
@@ -239,6 +266,13 @@ function handleNodeHover(key: WorldKey, hovered: boolean) {
   box-shadow: 0 0 10px 2px var(--accent);
   transform: translate(-50%, -50%);
   pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .target { transition: transform .33s cubic-bezier(.19,.83,.27,1), opacity .2s; }
+  .rail-node, .rail-moon, .node-sub { transition: color .2s; }
+  .rail-node::before, .rail-moon i { transition: box-shadow .24s; }
+  .rail-node:active .target { transform: scale(.78); }
 }
 
 @media (max-width: 760px) {

@@ -8,7 +8,7 @@ import {
   type MarsSurfacePhase,
   type MoonBeaconPoint,
   type ScreenPoint,
-  type TimelinePoint,
+  type RingProjection,
 } from '@/scene/SolarEngine';
 import type { MarsTargetPoint, MarsTerminalQuad } from '@/scene/MarsOutpostScene';
 import type { WorldKey } from '@/config/worlds';
@@ -18,8 +18,9 @@ import { useFlight } from '@/composables/useFlight';
 import { useSolarClock } from '@/composables/useSolarClock';
 import { useLunarPhase } from '@/composables/useLunarPhase';
 import { useOrbitalView } from '@/composables/useOrbitalView';
-import { useUranusTimeline } from '@/composables/useUranusTimeline';
+import { useUranusChapters } from '@/composables/useUranusChapters';
 import { useHud } from '@/composables/useHud';
+import UranusRingNav from './UranusRingNav.vue';
 import { profile } from '@/data/profile';
 
 import type { PlotFrame } from '@/data/telemetryPlot';
@@ -73,11 +74,11 @@ const {
 const { registerBridge, syncFromEngine, notifyInteraction } = useSolarClock();
 const { registerLunarBridge } = useLunarPhase();
 const { toggleDetail } = useOrbitalView();
-const { selectedMilestone, selectMilestone } = useUranusTimeline();
+const { selectedChapter, signal } = useUranusChapters();
 const { hudMode, publishHudFrame, setHudPointer } = useHud();
 const isHudClean = computed(() => hudMode.value === 'clean');
 const satellitePoints = ref<ScreenPoint[]>([]);
-const timelinePoints = ref<TimelinePoint[]>([]);
+const ringProjection = ref<RingProjection | null>(null);
 const moonBeaconPoints = ref<MoonBeaconPoint[]>([]);
 const ringElevation = ref(18);
 const ringScan = ref<RingScan | null>(null);
@@ -716,9 +717,10 @@ onMounted(() => {
     },
     onPlanetClick: toggleDetail,
     onUranusSatellites: (points) => {
-      if (window.innerWidth > 760 && showUranusOverlay.value) satellitePoints.value = points;
+      if (window.innerWidth > 760 && showUranusOverlay.value &&
+        (!isDetailView.value || signal.value !== null || reducedMotionQuery.matches)) satellitePoints.value = points;
     },
-    onUranusTimeline: (points) => { timelinePoints.value = points; },
+    onUranusChapters: (projection) => { ringProjection.value = projection; },
     onRingScan: hit => {
       ringScan.value = hit;
       document.documentElement.toggleAttribute('data-ring-pointer', !!hit);
@@ -763,7 +765,7 @@ onMounted(() => {
 
   engine.nebulaSpeed = props.nebulaSpeed;
   engine.setTelemetryPlot(props.plot);
-  engine.setUranusMilestone(selectedMilestone.value);
+  engine.setUranusChapter(selectedChapter.value);
   engine.setTerminatorParams(props.terminatorParams.sunAngle, props.terminatorParams.scatter);
   engine.setSurvey(props.surveySite);
   engine.setDetailMode(isDetailView.value && !props.surveySite, true);
@@ -830,10 +832,10 @@ watch(() => props.marsRetryNonce, () => engine?.retryMarsOutpost());
 
 watch(() => props.nebulaSpeed, speed => { if (engine) engine.nebulaSpeed = speed; });
 watch(() => props.plot, plot => engine?.setTelemetryPlot(plot));
-watch(selectedMilestone, (index) => engine?.setUranusMilestone(index));
+watch(selectedChapter, (index) => engine?.setUranusChapter(index));
 
-watch([showUranusOverlay, isDetailView], ([visible, detail]) => {
-  if (!visible || detail) satellitePoints.value = [];
+watch(showUranusOverlay, (visible) => {
+  if (!visible) satellitePoints.value = [];
 }, { flush: 'sync' });
 
 watch([showMoonOverlay, isDetailView], ([visible, detail]) => {
@@ -975,10 +977,15 @@ onBeforeUnmount(() => {
           :is="moon.href ? 'a' : RouterLink"
           v-if="satellitePoints[index]?.visible"
           v-bind="moon.href
-            ? { href: moon.href, target: moon.signal === 'GitHub' ? '_blank' : undefined, rel: 'noreferrer' }
-            : { to: { path: '/uranus/profile', hash: moon.hash } }"
+            ? {
+                href: moon.href,
+                target: moon.signal === 'GitHub' ? '_blank' : undefined,
+                rel: moon.signal === 'GitHub' ? 'noopener noreferrer' : undefined,
+                title: moon.detail ?? undefined,
+              }
+            : { to: { path: '/uranus/profile', hash: moon.hash }, title: moon.detail ?? undefined }"
           class="uranus-satellite"
-          :aria-label="`${moon.name} · ${moon.signal}`"
+          :aria-label="moon.detail ? `${moon.name} · ${moon.signal}: ${moon.detail}` : `${moon.name} · ${moon.signal}`"
           :style="{
             left: satellitePoints[index]!.x + 'px',
             top: satellitePoints[index]!.y + 'px',
@@ -1001,30 +1008,11 @@ onBeforeUnmount(() => {
     </div>
   </Transition>
   <Transition name="uranus-overlay">
-    <div
-      v-if="showUranusOverlay && isDetailView && timelinePoints.length"
-      v-show="!isHudClean"
-      class="uranus-overlay"
-      :inert="isHudClean"
-      role="group"
-      lang="en"
-      aria-label="Uranus ring timeline"
-    >
-      <template v-for="(milestone, index) in profile.trajectory" :key="milestone.year">
-        <button
-          v-if="timelinePoints[index]"
-          type="button"
-          class="uranus-milestone"
-          :aria-label="`${milestone.year}: ${milestone.entry}`"
-          :aria-pressed="index === selectedMilestone"
-          :aria-controls="`uranus-year-${milestone.year}`"
-          :style="{ left: `${timelinePoints[index].x}px`, top: `${timelinePoints[index].y}px` }"
-          @click="selectMilestone(index, true)"
-        >
-          {{ milestone.year }}
-        </button>
-      </template>
-    </div>
+    <div v-if="showUranusOverlay && isDetailView && !isHudClean" class="profile-shade" />
+  </Transition>
+  <Transition name="uranus-overlay">
+    <UranusRingNav v-if="showUranusOverlay && isDetailView && !isHudClean && ringProjection"
+      class="uranus-overlay" :projection="ringProjection" :moons="satellitePoints" />
   </Transition>
   <Transition name="uranus-overlay">
     <span v-if="showUranusOverlay && !isHudClean && isDetailView && uranusHovered" class="uranus-return-hint" aria-hidden="true">
@@ -1350,38 +1338,14 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.uranus-milestone {
-  position: absolute;
-  min-height: 38px;
-  padding: 0 8px 0 26px;
-  transform: translate(-13px, -50%);
-  pointer-events: auto;
-  color: #b3cad4;
-  font: 500 15px/1.2 var(--font-ui);
-  font-variant-numeric: tabular-nums;
-  text-shadow: 0 1px 8px #04070e, 0 1px 14px #04070e;
+.profile-shade {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 21%, #050b205e 42%, #050b21b0 62%, #03081a96);
 }
-
-.uranus-milestone::before {
-  content: '';
-  position: absolute;
-  inset: 50% auto auto 12px;
-  width: 7px;
-  height: 7px;
-  border: 1px solid #b3cad4;
-  border-radius: 50%;
-  background: #10242c;
-  transform: translate(-50%, -50%);
-}
-
-.uranus-milestone:is(:hover, :focus-visible, [aria-pressed="true"]) {
-  color: var(--accent);
-}
-
-.uranus-milestone[aria-pressed="true"]::before {
-  background: #e4ffff;
-  border-color: #e4ffff;
-  box-shadow: 0 0 9px 2px #9cd8dbb3;
+@media (max-width: 760px) {
+  .profile-shade { background: linear-gradient(transparent 15%, #03081a70 48%); }
 }
 
 .uranus-satellite {

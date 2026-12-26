@@ -554,6 +554,13 @@ const plateCatalogText = computed(() => {
   }
 }
 
+@media (min-width: 761px) and (max-height: 700px) {
+  .content-slot {
+    padding-top: clamp(48px, 11svh, 84px);
+    padding-bottom: clamp(92px, 13svh, 116px);
+  }
+}
+
 .identity {
   text-shadow: 0 2px 18px #04070e;
 }

@@ -160,6 +160,7 @@ const rootClasses = computed(() => ({
   'is-minimal': hudMode.value === 'minimal',
   'is-tactical': isTactical.value,
   'is-flying': isFlying.value,
+  'is-uranus': currentWorld.value === 'uranus',
   'is-detail': isDetailView.value && !isFlying.value,
 }));
 
@@ -1626,12 +1627,17 @@ onBeforeUnmount(() => {
 /* --- Responsive: Medium Desktop / Tablet --- */
 @media (max-width: 1040px) {
   .hud-compass-tape {
-    top: 62px;
+    top: 80px;
     width: clamp(240px, 52vw, 370px);
   }
 
+  .is-uranus.is-detail .hud-compass-tape {
+    top: 16px;
+    width: clamp(210px, 30vw, 330px);
+  }
+
   .hud-flight-compass {
-    top: 62px;
+    top: 68px;
   }
 
   .hud-visor-left {
@@ -1645,6 +1651,10 @@ onBeforeUnmount(() => {
 
 /* --- Responsive: Mobile <= 760px (ultra-clean: compact top compass & subtle corner brackets only) --- */
 @media (max-width: 760px) {
+  .is-uranus.is-detail .hud-compass-tape {
+    display: none;
+  }
+
   .hud-corners {
     inset: 10px;
   }

@@ -8,8 +8,11 @@ export function useOrbitalView() {
   function closeDetail() {
     if (!route.meta.detail) return;
     const cover = WORLDS[route.meta.world].route;
-    const previous = router.options.history.state.back;
-    if (typeof previous === 'string' && router.resolve(previous).path === cover) router.back();
+    const { back, replaced } = router.options.history.state;
+    // A manually entered fragment can inherit the cover's back pointer while
+    // the browser's previous entry is still the dossier.
+    const fragmentEntry = route.name === 'uranus-profile' && route.hash && replaced;
+    if (!fragmentEntry && typeof back === 'string' && router.resolve(back).path === cover) router.back();
     else void router.replace(cover);
   }
 

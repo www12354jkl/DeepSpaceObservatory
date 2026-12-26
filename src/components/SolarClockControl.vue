@@ -58,7 +58,7 @@ function handleSliderRelease() {
       <span class="solar-phase">{{ phaseLabel }}</span>
       <button
         type="button"
-        class="solar-btn"
+        class="solar-btn optical-control compact"
         :aria-pressed="clockMode === 'slow'"
         title="Toggle between 1× real-time rotation and gentle slow orbit"
         @click="toggleSlowSpin"
@@ -68,7 +68,7 @@ function handleSliderRelease() {
       <button
         v-show="clockMode !== 'realtime'"
         type="button"
-        class="solar-btn is-reset"
+        class="solar-btn optical-control compact is-reset"
         @click="resetToRealtime"
       >
         Live
@@ -188,31 +188,6 @@ function handleSliderRelease() {
   letter-spacing: 0.03em;
   color: var(--accent);
   opacity: 0.88;
-}
-
-.solar-btn {
-  min-height: 24px;
-  padding: 2px 9px;
-  border: 1px solid #758aa459;
-  border-radius: 999px;
-  background: #080e19a6;
-  color: var(--text-muted);
-  font: 400 12px/1.2 var(--font-ui);
-  letter-spacing: 0.04em;
-}
-
-.solar-btn.is-reset {
-  color: var(--accent);
-}
-
-.solar-btn[aria-pressed="true"] {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.solar-btn:hover {
-  border-color: var(--accent);
-  color: #fff;
 }
 
 .solar-slider-row {

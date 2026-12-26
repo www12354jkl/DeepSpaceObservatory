@@ -1,5 +1,57 @@
 # PROGRESS · 执行进度记录
 
+## 2026-12-26 · Antigravity · 天王星矮屏精修、个人信息接入与 Nano Banana 3 概念图
+
+- **矮屏桌面端视觉精修（`1024×640` / 125% 缩放笔记本屏）**：
+  - `src/components/ObservatoryHud.vue`：`<= 1040px` 且 `.is-uranus.is-detail` 时利用详情态隐藏 `Deep Time` 后的顶栏居中空隙将罗盘收拢至 `top: 16px`、`width: clamp(210px, 30vw, 330px)`，与右侧 `01 Identity` 保持 `22px` 垂直安全距；
+  - `src/views/UranusAboutView.vue`：调整 `.dossier` 底部留白为 `clamp(18px, 3.5svh, 40px)`，将页脚折行断点由 `1100px` 收窄至 `880px` 保持 `1024px` 单行，并补充 `(min-width: 761px) and (max-height: 700px)` 紧凑 `.page` 高度，彻底消除 2px 纵向原生滚动条；
+  - `src/App.vue`：补充矮屏桌面端 `.content-slot` 上下留白，拉开 `/uranus` 封面 `Enter Dossier →` 与底部 `☾ Luna · Lab` 的间距。
+- **个人信息与外链接入（`src/data/profile.ts`、`src/views/UranusAboutView.vue`、`src/components/SpaceCanvas.vue`、`index.html`）**：默认配置 GitHub（`https://github.com/www12354jkl`）、邮箱（`cshizhuo233@gmail.com`）与作者元数据（`浮士德 (www12354jkl)`），保留环境变量覆盖；补齐 `footer a` `text-decoration: none`、`rel="noopener noreferrer"`、悬停/聚焦卫星状态栏直显 `@www12354jkl` / `cshizhuo233@gmail.com` 与无障碍标签。
+- **概念图归档**：通过 `gemini-nano-banana-3` 产出火星终端 A/B 概念图（`concepts/mars-terminal/05-silo-industrial-dos.jpg`、`06-silo-optical-terminal.jpg`）与天王星详情 A/B 概念图（`concepts/uranus/03-axis-editorial.jpg`、`04-axis-parallax.jpg`）。
+- **验证**：`pnpm test:telemetry`（5/5）、`pnpm typecheck`、`pnpm build`（1.28 s）、`git diff --check` 全绿；Ego Browser 实机核验 `1024×640`、`1280×800`、`390×844` 均满足 `docOverflowY = 0`、`detailScrollOverflow = 0`、`footerSingleRow = true`、移动端零横向溢出、封面与页脚外链属性及悬停回显准确，0 控制台报错。
+
+## 2026-12-26 · Codex · 土星入口与仪表盘返回键
+
+- Explore the Rings 和 Return to Orbit 复用公共切角按钮，保留香槟金与鼠标跟光。入口的微型土星在悬停或键盘聚焦时沿前环掠光一次。
+- Ego Browser 验证 1280×800、390×844 往返与 320×640 入口布局，检查 Enter、Esc 和减少动态效果。类型检查和构建通过，Vite 仍提示主包超过 500 kB。
+
+## 2026-12-26 · Codex · 月球与火星入口
+
+- Enter Lab 与 Land on Mars 复用公共切角控件。月球准星读取与滑杆相同的月相，火星图标在悬停或键盘聚焦时下降并熄火。同步适配手机三座月面站和火星旧笔记的返回、星图按钮。
+- Ego Browser 检查 1280×800、390×844 和 320px 窄屏，无横向溢出。验证月相同步和 Live 复位、实验室及第二站跳转、着陆路由、笔记返回、星图与减少动态效果。手机月球页允许纵向滚动。
+- `pnpm typecheck`、`pnpm build` 和改动范围内的 `git diff --check` 通过。Vite 仍有主包体积提示。未提交。
+
+## 2026-12-26 · Codex · 星云速度菜单
+
+- `NebulaSpeedMenu.vue` 替换系统下拉框，使用切角玻璃、三档图标和行星主题色。四芒星标记已选项，浏览选项时保持当前速度，沿用原有 0 / 1 / 5 参数。
+- Ego Browser 验证鼠标、模拟触控、键盘、Esc 取消、外部点击关闭、星图联动与减少动态效果。修正 1241px 宽时 Time Lapse 压住航向尺，抽测 320–1920px 菜单均在屏内。
+- `pnpm typecheck`、`pnpm build` 通过，Vite 仍提示主包超过 500 kB。未提交。
+
+## 2026-12-26 · Codex · 全站公共控件
+
+- 顶栏星云速度、HUD、星图和星图关闭键、地球与月球的时间控件共用 `src/styles/controls.css` 的双切角玻璃、主题色、扫光与按压反馈。保留原生速度选择器、快捷键和减少动态效果。左上徽标补齐土星与月球配色。
+- 行星导航加入各自的星体颜色、目标取景角与月牙，保留飞行光点。修复平板战术航向读数与顶栏重叠。
+- Ego Browser 检查 320–1920px 范围内多个断点、HUD 三态、M / Esc、星图开关、速度切换、地球 Slow / Live、月相 Live、飞往土星及减少动态效果。抽检 WebGL 错误码为 0。`pnpm typecheck` 与 `pnpm build` 通过，Vite 仍提示主包超过 500 kB。未提交。
+
+## 2026-12-26 · Codex · 天王星交互按钮
+
+- 封面入口加光学准星、收拢角标与扫光，返回按钮呼应。章节加编号与四芒星滑动游标，悬停或键盘聚焦双向预览星环，确认后才切章。页脚三枚月相对应冰卫星，窄屏返回独占一行。
+- Ego Browser 复测 1280×800、390×844 和 320×640 无横向溢出。修正鼠标停驻时方向键切章的预览优先级，已验证连续切换、返回和减少动态效果。最窄屏末章可纵向滚动。
+- `pnpm typecheck`、`pnpm build` 通过，Vite 仍有包体积提示。仅调整天王星页面交互，未修改全站导航。
+
+## 2026-12-26 · Codex · 天王星详情融合版
+
+- `/uranus/profile` 用 Identity、Exploration、Instruments、Philosophy 四章替换旧年份。桌面投影真实环面与自转轴，入场测量线和引线淡出，章节驱动球体微旋与高光。三颗冰月在阅读时沿短弧轻移，页脚联动准星。手机保留横排章节。
+- 修正桌面切手机残留投影、轴线压标题、减少动态效果下的数字显影和手输详情锚点后需要返回两次的问题。保留 `#signals`、`#why-uranus`，另加 `#email`。本机未配置 GitHub 和邮箱，沿用环境变量并显示 Not listed。
+- Ego Browser 验证 1280×800、1920×1080、390×844，切章、方向键、卫星反馈、星图、纯净模式、减少动态效果、Esc 和返回按钮正常。320×640 末章需纵向滚动，无横向溢出。抽检 WebGL 错误码为 0。
+- `pnpm typecheck`、`pnpm build`、`git diff --check` 通过。Vite 仍提示主包超过 500 kB。未提交，未改火星实现。
+
+## 2026-12-26 · Codex · 火星终端融合版
+
+- 基于 4a11bc9 工作区，融合 05 的琥珀反色目录、06 的微弧玻璃与局部磨砂。CH-00 采用可点选的等距设备示意图，首次预选 OneGate，不自动进入项目。保留原着陆、投射、频道镜头与移动端就近说明。
+- ↑↓ / Enter 选站，0–3 切频道，←→ 逐项查看拓扑，Esc 回地表。取消在 60ms 内切回原频道时残留的延时任务，修正异步边虚线。
+- Ego Browser 验证 1280×800 四频道及 390×844 CH-00 的滚动区横纵差值均为 0，验证键盘、图上跳转、手机探针、快速切台、减少动态效果及 Esc 回到五座装置。WebGL 抽查为 0。pnpm typecheck、pnpm build 通过，Vite 仍提示较大分包。未修改 Blender 与场景工作区改动。
+
 最后更新：`2026-12-22` | 当前本地基线：`main` @ `2f1e079`（待提交纯代码星云与纯代码土星）
 
 ## 已完成里程碑
@@ -200,3 +252,8 @@
 - **合批导出产物（`public/models/mars/*.glb`）**：经 Blender 5.3.1 串行校验导出，总 `meshes` 从 `1,200 → 215`（5.6× 降 batch），总面数保持 **`71,010`（`delta=0`）**，总体积从 `2.80 → 2.40 MiB`（`-14.3%`）：`terminal.glb`（411.0 KB / 10,948 tris）、`pulseim.glb`（583.9 KB / 16,892 tris）、`onegate.glb`（514.0 KB / 13,648 tris）、`complianceagent.glb`（449.3 KB / 14,724 tris）、`shuttle.glb`（500.0 KB / 14,798 tris）；全部 `min_z = 0.0`、`shuttle` 轴对齐未烘焙航向角。
 - **Three.js 懒加载与评审修复（`src/scene/marsModels.ts`、`src/scene/MarsOutpostScene.ts`、`src/scene/SolarEngine.ts`）**：`fetch + AbortSignal` 与 GLB magic (`0x46546c67`) 校验后动态导入 `GLTFLoader`（独立拆包 `46.41 kB` / gzip `13.59 kB`），支持 `?marsModels=procedural` 一键回退、失败静默保留程序化占位及 `dispose()` 显存回收；零误差重绑 `anchor_*`、`screen_*`、避障包围盒、`anim_*` 发光动画与 `pulseim` 扩散电波环；落地 `prefers-reduced-motion: reduce` 异步加载补帧及 `glass` 自发光上限放宽至 `1.0` + `receiveShadow = true`。
 - **验证结果**：`pnpm test:telemetry`（5/5）、`pnpm typecheck`（0 错）、`pnpm build`（1.17 s，主 JS `1,058.72 kB` / gzip `304.69 kB`）、`git diff --check` 全绿；EgoLite 实机验收（`1280×800`、`390×844`、`prefers-reduced-motion: reduce`）确认地球 `/` 零 `.glb`/`GLTFLoader`/`zpix` 请求、`?marsModels=procedural` 零 `.glb` 请求、5 份合批 GLB 全 `200 OK`、45 帧中位 **`5.6 ms`（`178.6 FPS`）**、四频道 `.crt-scroll` 全 `{ dx: 0, dy: 0 }`、`errors: []`。
+
+### 2026-12-25 · Antigravity（Swarm）· 火星混合地形（Blender 宏地貌断崖与风蚀岩块 + GLSL 微沙纹）
+
+- **Blender 地形管线（`scripts/blender/TERRAIN_SPEC.md`、`build_mars_cliffs.py`、`build_mars_rocks.py`）**：导出不合批静态网格（`merge_static=False`）的 3 层沉积断崖 `public/models/mars/mars_cliffs.glb`（873.0 KB / 3 meshes / 25,920 tris，裙边埋深 `Z = -2.4m`，线性顶点色 `COLOR_0`）与 5 原型风蚀玄武岩 `public/models/mars/mars_rocks.glb`（36.1 KB / 5 meshes `rock_ventifact/slab/outcrop/boulder/cluster` / 1,552 tris）。
+- **Three.js 混合接入（`src/scene/marsModels.ts`、`src/scene/MarsOutpostScene.ts`）**：保留连续程序化沙地与 `heightAt(x, z)` 贴地函数不变，按需懒加载两份地形 GLB 并叠加 `enhanceEscarpmentMaterial()` / `enhanceBasaltRockMaterial()` GLSL 沉积岩层与顶面积尘，支持 `?marsModels=procedural` 一键回退；同步修复 3 条既有 `toNonIndexed()` 控制台告警，EgoLite 实机验收 0 报错/0 告警、中位 **178.6 FPS（5.6 ms）**。

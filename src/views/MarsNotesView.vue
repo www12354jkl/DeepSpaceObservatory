@@ -36,146 +36,44 @@ function backToMars() {
         {{ paragraph }}
       </p>
       <div class="note-actions">
-        <button type="button" @click="backToMars">← Back to Notes</button>
-        <button type="button" @click="toggleStarMap(true)">Open Star Map</button>
+        <button class="optical-control" type="button" @click="backToMars">← Back to Notes</button>
+        <button class="optical-control" type="button" @click="toggleStarMap(true)">Open Star Map</button>
       </div>
     </article>
 
-    <RouterLink v-else class="land-link" :to="MARS_SURFACE_PATH">
-      <span class="land-dot" aria-hidden="true" />
-      <span class="land-text">
-        <span class="land-arrow" aria-hidden="true">↓</span>
-        Land on Mars
+    <RouterLink v-else class="land-link optical-control destination-link" :to="MARS_SURFACE_PATH">
+      <svg class="insignia" viewBox="0 0 36 36" aria-hidden="true">
+        <g class="landing-zone">
+          <ellipse cx="18" cy="29" rx="13" ry="3.2" />
+          <path d="M2 29h6m20 0h6M18 31v3" />
+        </g>
+        <g class="lander">
+          <path d="M11 14V9l4-4h6l4 4v5l-2 3H13zM9 14h18M18 5V2" />
+          <path d="M14 10h8" stroke-width="2.5" />
+          <path d="M12 15l-5 7H5m19-7 5 7h2M16 17l-1 3h6l-1-3" />
+          <path class="plume" d="M16 22l2 4 2-4" fill="currentColor" stroke="none" />
+        </g>
+      </svg>
+      Land on Mars
+      <span class="destination-tail" aria-hidden="true">
+        SURFACE
+        <svg width="14" height="16" viewBox="0 0 14 16"><path d="M7 1v13m-5-5 5 5 5-5" /></svg>
       </span>
-      <span class="land-tag" aria-hidden="true">SURFACE</span>
     </RouterLink>
   </section>
 </template>
 
 <style scoped>
-.land-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  margin-bottom: 6px;
-  padding: 8px 10px 8px 15px;
-  border: 1px solid rgba(255, 184, 152, 0.36);
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(44, 24, 20, 0.72), rgba(14, 10, 14, 0.84));
-  color: #f8ece5;
-  font: 500 14.5px/1.2 var(--font-ui);
-  letter-spacing: 0.03em;
-  text-decoration: none;
-  text-shadow: none;
-  -webkit-backdrop-filter: blur(12px) saturate(125%);
-  backdrop-filter: blur(12px) saturate(125%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 226, 210, 0.24),
-    inset 0 -1px 0 rgba(255, 140, 102, 0.1),
-    0 10px 28px rgba(4, 6, 12, 0.44),
-    0 0 20px rgba(255, 150, 110, 0.1);
-  transition:
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 200ms ease,
-    background 220ms ease,
-    box-shadow 240ms ease,
-    color 180ms ease;
-}
+.land-link { margin-bottom: 6px; }
+.landing-zone { opacity: .55; }
+.land-link:is(:hover, :focus-visible) .landing-zone { opacity: 1; }
 
-.land-link:hover,
-.land-link:focus-visible {
-  transform: translateY(-2px);
-  border-color: rgba(255, 198, 170, 0.74);
-  background: linear-gradient(180deg, rgba(64, 33, 25, 0.82), rgba(20, 12, 15, 0.9));
-  color: #ffffff;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 236, 224, 0.38),
-    inset 0 0 14px rgba(255, 168, 130, 0.14),
-    0 14px 34px rgba(4, 6, 12, 0.54),
-    0 0 28px rgba(255, 152, 112, 0.28);
-}
-
-.land-link:active {
-  transform: translateY(0);
-}
-
-.land-dot {
-  flex-shrink: 0;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow:
-    0 0 8px var(--accent),
-    0 0 14px rgba(255, 150, 112, 0.55);
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
-}
-
-.land-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.land-arrow {
-  display: inline-block;
-  color: var(--accent);
-  font-size: 14px;
-  line-height: 1;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease;
-}
-
-.land-tag {
-  padding: 3px 8px;
-  border: 1px solid rgba(255, 184, 152, 0.24);
-  border-radius: 999px;
-  background: rgba(255, 174, 138, 0.08);
-  color: rgba(255, 208, 186, 0.88);
-  font: 500 10px/1.2 var(--mono);
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  transition: border-color 200ms ease, background-color 200ms ease, color 180ms ease;
-}
-
-.land-link:hover .land-dot,
-.land-link:focus-visible .land-dot {
-  transform: scale(1.18);
-  box-shadow:
-    0 0 10px #ffd8c4,
-    0 0 18px rgba(255, 156, 116, 0.85);
-}
-
-.land-link:hover .land-arrow,
-.land-link:focus-visible .land-arrow {
-  transform: translateY(2px);
-  color: #ffe2d2;
-}
-
-.land-link:hover .land-tag,
-.land-link:focus-visible .land-tag {
-  border-color: rgba(255, 198, 170, 0.45);
-  background: rgba(255, 174, 138, 0.15);
-  color: #fff0e7;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .land-link,
-  .land-dot,
-  .land-arrow,
-  .land-tag {
-    transition: none;
-  }
-
-  .land-link:hover,
-  .land-link:focus-visible,
-  .land-link:active,
-  .land-link:hover .land-dot,
-  .land-link:focus-visible .land-dot,
-  .land-link:hover .land-arrow,
-  .land-link:focus-visible .land-arrow {
-    transform: none;
-  }
+@media (prefers-reduced-motion: no-preference) {
+  .lander, .destination-tail svg { transition: transform .55s cubic-bezier(.22,.8,.24,1); }
+  .plume, .landing-zone { transition: opacity .3s; }
+  .land-link:is(:hover, :focus-visible) .lander { transform: translateY(6px); }
+  .land-link:is(:hover, :focus-visible) .plume { opacity: 0; }
+  .land-link:is(:hover, :focus-visible) .destination-tail svg { transform: translateY(3px); }
 }
 
 h1 {
@@ -218,13 +116,4 @@ h1 {
   gap: 16px;
   margin-top: 8px;
 }
-
-.note-actions button {
-  padding: 4px 0;
-  min-height: 36px;
-  font: italic 13.5px/1.3 var(--font-ui);
-  letter-spacing: 0.03em;
-  color: var(--accent);
-}
-
 </style>
