@@ -6,6 +6,7 @@ import {
   collectModelResources,
   disposeObjectResources,
   loadMarsStationModel,
+  loadMarsTerrainModel,
   shouldUseProceduralMarsModels,
 } from './marsModels';
 import {
@@ -133,6 +134,33 @@ const GLASS_MAT_RE = /glass/i;
 const INDICATOR_MAT_RE = /^(mint|amber|gold|cyan|orange_beacon)/i;
 const ANIM_LEAF_NODE_RE = /^anim_(terminal_scan|terminal_line_\d+|dish_bar_\d+|relay_bar_\d+|lab_bar_\d+|lab_beacon|shuttle_thruster)$/;
 
+const ROCK_PROTOTYPE_NAMES = [
+  'rock_ventifact',
+  'rock_slab',
+  'rock_outcrop',
+  'rock_boulder',
+  'rock_cluster',
+] as const;
+
+const HERO_BOULDER_PLACEMENTS: readonly {
+  x: number;
+  z: number;
+  scale: number;
+  yScale: number;
+  rotY: number;
+  proto: (typeof ROCK_PROTOTYPE_NAMES)[number];
+  tint: string;
+}[] = [
+  { x: -10.8, z: 7.6, scale: 0.92, yScale: 0.92, rotY: 0.84, proto: 'rock_ventifact', tint: '#8d5345' },
+  { x: -13.8, z: -1.6, scale: 1.38, yScale: 0.95, rotY: 2.15, proto: 'rock_outcrop', tint: '#7f493e' },
+  { x: -15.6, z: -15.4, scale: 1.72, yScale: 0.96, rotY: 1.12, proto: 'rock_boulder', tint: '#74423b' },
+  { x: 11.8, z: 3.8, scale: 1.04, yScale: 0.9, rotY: -0.68, proto: 'rock_boulder', tint: '#874f42' },
+  { x: 13.6, z: -3.2, scale: 1.32, yScale: 0.94, rotY: 2.74, proto: 'rock_outcrop', tint: '#7c473c' },
+  { x: 19.4, z: -15.8, scale: 1.66, yScale: 0.96, rotY: -1.92, proto: 'rock_boulder', tint: '#714039' },
+];
+
+const SOLAR_RACK_FOOTPRINT = { x: -10.6, z: -9.8, clearance: 4.5 };
+
 export class MarsOutpostScene {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(40, 1, 0.2, 220);
@@ -163,6 +191,11 @@ export class MarsOutpostScene {
   private disposed = false;
   private readonly onModelLoaded?: () => void;
   private readonly stations = new Map<MarsTargetId, StationRigRefs>();
+  private readonly proceduralCliffsGroup = new THREE.Group();
+  private readonly proceduralRocksGroup = new THREE.Group();
+  private glbCliffsGroup: THREE.Group | null = null;
+  private glbRocksGroup: THREE.Group | null = null;
+  private readonly roadSamples: THREE.Vector3[];
   private readonly signalRingObjects = new Set<THREE.Object3D>();
   private signalRingBaseY = 1.06;
 
@@ -342,9 +375,15 @@ export class MarsOutpostScene {
       side: THREE.DoubleSide,
     });
 
+    this.proceduralCliffsGroup.name = 'procedural_mars_cliffs';
+    this.proceduralRocksGroup.name = 'procedural_mars_rocks';
+    this.scene.add(this.proceduralCliffsGroup);
+    this.scene.add(this.proceduralRocksGroup);
+
     this.buildTerrain();
     const route = this.addWheelTracks();
-    this.scatterBasalt(route.getSpacedPoints(90));
+    this.roadSamples = route.getSpacedPoints(90);
+    this.scatterBasalt(this.roadSamples);
     this.addOutpostCables(frame, copper);
 
     // 1. Terminal — CH-00 Field terminal (P31 mint phosphor)
@@ -1013,6 +1052,208 @@ export class MarsOutpostScene {
           console.warn(`[marsModels] Unexpected error binding ${id}.glb; keeping procedural fallback.`, error);
         });
     }
+
+    void loadMarsTerrainModel('mars_cliffs', { signal: this.modelAbort.signal })
+      .then((model) => {
+        if (!model) return;
+        if (this.disposed || this.modelAbort.signal.aborted) {
+          disposeObjectResources(model);
+          return;
+        }
+        this.attachCliffsModel(model);
+      })
+      .catch((error) => {
+        console.warn('[marsModels] Unexpected error binding mars_cliffs.glb; keeping procedural cliffs.', error);
+      });
+
+    void loadMarsTerrainModel('mars_rocks', { signal: this.modelAbort.signal })
+      .then((model) => {
+        if (!model) return;
+        if (this.disposed || this.modelAbort.signal.aborted) {
+          disposeObjectResources(model);
+          return;
+        }
+        this.attachRocksModel(model);
+      })
+      .catch((error) => {
+        console.warn('[marsModels] Unexpected error binding mars_rocks.glb; keeping procedural rocks.', error);
+      });
+  }
+
+  private attachCliffsModel(model: THREE.Group): void {
+    if (this.glbCliffsGroup) {
+      disposeObjectResources(model);
+      return;
+    }
+
+    const oldResources = collectModelResources(model);
+    let vertexColorMat: THREE.MeshStandardMaterial | null = null;
+    let plainMat: THREE.MeshStandardMaterial | null = null;
+    let meshCount = 0;
+
+    const getMat = (hasVertexColors: boolean): THREE.MeshStandardMaterial => {
+      if (hasVertexColors) {
+        if (!vertexColorMat) {
+          vertexColorMat = this.standardMaterial('#ffffff', {
+            vertexColors: true,
+            roughness: 0.98,
+            metalness: 0.02,
+            flatShading: false,
+          });
+          enhanceEscarpmentMaterial(vertexColorMat);
+        }
+        return vertexColorMat;
+      }
+      if (!plainMat) {
+        plainMat = this.standardMaterial('#925042', {
+          vertexColors: false,
+          roughness: 0.98,
+          metalness: 0.02,
+          flatShading: false,
+        });
+        enhanceEscarpmentMaterial(plainMat);
+      }
+      return plainMat;
+    };
+
+    model.traverse((object) => {
+      if (!(object instanceof THREE.Mesh) || !object.geometry) return;
+      meshCount += 1;
+      const hasVertexColors = Boolean(object.geometry.getAttribute('color'));
+      object.material = getMat(hasVertexColors);
+      object.castShadow = false;
+      object.receiveShadow = false;
+      this.geometries.add(object.geometry);
+    });
+
+    // Discard unused imported PBR materials/textures now that GLSL-enhanced materials are bound.
+    for (const material of oldResources.materials) material.dispose();
+    for (const texture of oldResources.textures) texture.dispose();
+
+    if (meshCount === 0) {
+      for (const geometry of oldResources.geometries) {
+        geometry.dispose();
+        this.geometries.delete(geometry);
+      }
+      return;
+    }
+
+    model.name = 'glb_mars_cliffs';
+    this.scene.add(model);
+    this.glbCliffsGroup = model;
+    this.proceduralCliffsGroup.visible = false;
+    this.onModelLoaded?.();
+  }
+
+  private attachRocksModel(model: THREE.Group): void {
+    if (this.glbRocksGroup) {
+      disposeObjectResources(model);
+      return;
+    }
+
+    model.updateMatrixWorld(true);
+    const oldResources = collectModelResources(model);
+    const namedGeos = new Map<string, THREE.BufferGeometry>();
+    const fallbackGeos: THREE.BufferGeometry[] = [];
+    const seenGeos = new Set<THREE.BufferGeometry>();
+
+    const registerMeshGeo = (name: string, mesh: THREE.Mesh) => {
+      let geo = mesh.geometry;
+      if (!(geo instanceof THREE.BufferGeometry)) return;
+      // Bake any non-identity local transform on the prototype mesh before instancing (preserve authored normals).
+      if (!mesh.matrixWorld.equals(new THREE.Matrix4())) {
+        const baked = geo.clone();
+        baked.applyMatrix4(mesh.matrixWorld);
+        if (!baked.getAttribute('normal')) baked.computeVertexNormals();
+        geo = baked;
+      }
+      if (!seenGeos.has(geo)) {
+        seenGeos.add(geo);
+        this.geometries.add(geo);
+        fallbackGeos.push(geo);
+      }
+      if (name && !namedGeos.has(name)) {
+        namedGeos.set(name, geo);
+      }
+    };
+
+    for (const protoName of ROCK_PROTOTYPE_NAMES) {
+      const node = model.getObjectByName(protoName);
+      if (!node) continue;
+      if (node instanceof THREE.Mesh) {
+        registerMeshGeo(protoName, node);
+      } else {
+        node.traverse((child) => {
+          if (child instanceof THREE.Mesh && !namedGeos.has(protoName)) {
+            registerMeshGeo(protoName, child);
+          }
+        });
+      }
+    }
+
+    if (fallbackGeos.length === 0) {
+      model.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          registerMeshGeo(child.name || '', child);
+        }
+      });
+    }
+
+    // Release replaced/unused source geometries and default GLB materials/textures.
+    for (const geometry of oldResources.geometries) {
+      if (!seenGeos.has(geometry)) geometry.dispose();
+    }
+    for (const material of oldResources.materials) material.dispose();
+    for (const texture of oldResources.textures) texture.dispose();
+
+    if (fallbackGeos.length === 0) {
+      return;
+    }
+
+    const prototypes = ROCK_PROTOTYPE_NAMES.map(
+      (name, index) => namedGeos.get(name) ?? fallbackGeos[index % fallbackGeos.length],
+    );
+
+    const material = this.standardMaterial('#ffffff', {
+      roughness: 0.95,
+      metalness: 0.04,
+      flatShading: false,
+    });
+    enhanceBasaltRockMaterial(material);
+
+    const rocksGroup = new THREE.Group();
+    rocksGroup.name = 'glb_mars_rocks';
+    this.populateRockInstances(this.roadSamples, prototypes, material, rocksGroup, true);
+
+    // Add restrained left/right corridor hero boulders to frame foreground & mid-ground depth.
+    const heroProtoMap = new Map<string, THREE.BufferGeometry>();
+    ROCK_PROTOTYPE_NAMES.forEach((name, idx) => heroProtoMap.set(name, prototypes[idx]));
+    const heroColor = new THREE.Color();
+    for (const placement of HERO_BOULDER_PLACEMENTS) {
+      const { x, z, scale, yScale, rotY, proto, tint } = placement;
+      if (STATION_FOOTPRINTS.some((s) => Math.hypot(x - s.x, z - s.z) < s.clearance + scale * 1.15)) continue;
+      if (Math.hypot(x - SOLAR_RACK_FOOTPRINT.x, z - SOLAR_RACK_FOOTPRINT.z) < SOLAR_RACK_FOOTPRINT.clearance + scale) continue;
+      if (this.roadSamples.some((p) => (x - p.x) ** 2 + (z - p.z) ** 2 < (scale + 1.4) ** 2)) continue;
+      const geo = heroProtoMap.get(proto) ?? fallbackGeos[0];
+      const heroInst = new THREE.InstancedMesh(geo, material, 1);
+      const transform = new THREE.Object3D();
+      transform.position.set(x, this.heightAt(x, z) - scale * 0.16, z);
+      transform.rotation.set(0.06, rotY, -0.05);
+      transform.scale.set(scale * 1.06, scale * yScale, scale * 0.96);
+      transform.updateMatrix();
+      heroInst.setMatrixAt(0, transform.matrix);
+      heroInst.setColorAt(0, heroColor.set(tint));
+      heroInst.castShadow = true;
+      heroInst.receiveShadow = true;
+      heroInst.instanceMatrix.needsUpdate = true;
+      if (heroInst.instanceColor) heroInst.instanceColor.needsUpdate = true;
+      rocksGroup.add(heroInst);
+    }
+
+    this.scene.add(rocksGroup);
+    this.glbRocksGroup = rocksGroup;
+    this.proceduralRocksGroup.visible = false;
+    this.onModelLoaded?.();
   }
 
   private isNonShadowNode(node: THREE.Object3D): boolean {
@@ -2250,7 +2491,7 @@ export class MarsOutpostScene {
       }
       geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
       geometry.computeVertexNormals();
-      this.mesh(this.scene, geometry, material, [0, 0, 0], false, false);
+      this.mesh(this.proceduralCliffsGroup, geometry, material, [0, 0, 0], false, false);
     }
   }
 
@@ -2304,8 +2545,8 @@ export class MarsOutpostScene {
       pos.setXYZ(i, v.x, v.y, v.z);
     }
 
-    const sculpted = base.toNonIndexed();
-    base.dispose();
+    const sculpted = base.index ? base.toNonIndexed() : base;
+    if (sculpted !== base) base.dispose();
     sculpted.computeVertexNormals();
     this.geometries.add(sculpted);
     return sculpted;
@@ -2319,11 +2560,23 @@ export class MarsOutpostScene {
     ];
     const material = this.standardMaterial('#ffffff', { roughness: 0.96, flatShading: true });
     enhanceBasaltRockMaterial(material);
+    this.populateRockInstances(roadSamples, prototypes, material, this.proceduralRocksGroup);
+  }
 
-    const shadowMeshes = prototypes.map((geo) => new THREE.InstancedMesh(geo, material, 950));
-    const pebbleMeshes = prototypes.map((geo) => new THREE.InstancedMesh(geo, material, 950));
-    const shadowCounts = [0, 0, 0];
-    const pebbleCounts = [0, 0, 0];
+  private populateRockInstances(
+    roadSamples: THREE.Vector3[],
+    prototypes: readonly THREE.BufferGeometry[],
+    material: THREE.MeshStandardMaterial,
+    targetGroup: THREE.Group,
+    preserveProportions = false,
+  ): void {
+    const protoCount = prototypes.length;
+    if (protoCount === 0) return;
+    const perProtoCap = Math.max(600, Math.ceil(2850 / protoCount));
+    const shadowMeshes = prototypes.map((geo) => new THREE.InstancedMesh(geo, material, perProtoCap));
+    const pebbleMeshes = prototypes.map((geo) => new THREE.InstancedMesh(geo, material, perProtoCap));
+    const shadowCounts = new Array<number>(protoCount).fill(0);
+    const pebbleCounts = new Array<number>(protoCount).fill(0);
 
     const transform = new THREE.Object3D();
     const color = new THREE.Color();
@@ -2343,31 +2596,37 @@ export class MarsOutpostScene {
         const z = cz + (random() - 0.5) * (j ? 2.1 : 0);
         if (STATION_FOOTPRINTS.some((s) => Math.hypot(x - s.x, z - s.z) < s.clearance + size)) continue;
         if (roadSamples.some((p) => (x - p.x) ** 2 + (z - p.z) ** 2 < (size + 0.74) ** 2)) continue;
-        const kindIndex = Math.floor(random() * 3);
-        const yScale = kindIndex === 0 ? 0.38 + random() * 0.32 : kindIndex === 1 ? 0.5 + random() * 0.46 : 0.44 + random() * 0.42;
-        transform.position.set(x, this.heightAt(x, z) - size * 0.1, z);
+        const kindIndex = Math.floor(random() * protoCount);
+        const shapeMode = kindIndex % 3;
+        const xScale = preserveProportions ? 0.9 + random() * 0.24 : 1.1 + random() * 0.32;
+        const yScale = preserveProportions
+          ? 0.8 + random() * 0.28
+          : shapeMode === 0 ? 0.38 + random() * 0.32 : shapeMode === 1 ? 0.5 + random() * 0.46 : 0.44 + random() * 0.42;
+        const zScale = preserveProportions ? 0.88 + random() * 0.24 : 0.82 + random() * 0.28;
+        const sink = preserveProportions ? size * 0.14 : size * 0.1;
+        transform.position.set(x, this.heightAt(x, z) - sink, z);
         transform.rotation.set(random() * 0.38, random() * Math.PI * 2, random() * 0.36);
-        transform.scale.set(size * (1.1 + random() * 0.32), size * yScale, size * (0.82 + random() * 0.28));
+        transform.scale.set(size * xScale, size * yScale, size * zScale);
         transform.updateMatrix();
         color.set('#8f5445').multiplyScalar(0.32 + random() * 0.88);
-        if (size >= 0.15 && z > -24 && shadowCounts[kindIndex] < 950) {
+        if (size >= 0.15 && z > -24 && shadowCounts[kindIndex] < perProtoCap) {
           shadowMeshes[kindIndex].setMatrixAt(shadowCounts[kindIndex], transform.matrix);
           shadowMeshes[kindIndex].setColorAt(shadowCounts[kindIndex]++, color);
-        } else if (pebbleCounts[kindIndex] < 950) {
+        } else if (pebbleCounts[kindIndex] < perProtoCap) {
           pebbleMeshes[kindIndex].setMatrixAt(pebbleCounts[kindIndex], transform.matrix);
           pebbleMeshes[kindIndex].setColorAt(pebbleCounts[kindIndex]++, color);
         }
       }
     }
 
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < protoCount; k++) {
       const sMesh = shadowMeshes[k];
       sMesh.count = shadowCounts[k];
       sMesh.castShadow = true;
       sMesh.receiveShadow = true;
       sMesh.instanceMatrix.needsUpdate = true;
       if (sMesh.instanceColor) sMesh.instanceColor.needsUpdate = true;
-      if (sMesh.count > 0) this.scene.add(sMesh);
+      if (sMesh.count > 0) targetGroup.add(sMesh);
       else sMesh.dispose();
 
       const pMesh = pebbleMeshes[k];
@@ -2376,7 +2635,7 @@ export class MarsOutpostScene {
       pMesh.receiveShadow = true;
       pMesh.instanceMatrix.needsUpdate = true;
       if (pMesh.instanceColor) pMesh.instanceColor.needsUpdate = true;
-      if (pMesh.count > 0) this.scene.add(pMesh);
+      if (pMesh.count > 0) targetGroup.add(pMesh);
       else pMesh.dispose();
     }
   }

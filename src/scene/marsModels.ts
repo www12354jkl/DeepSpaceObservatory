@@ -49,11 +49,24 @@ export function shouldUseProceduralMarsModels(): boolean {
   }
 }
 
-/** Resolves the public asset URL for a station GLB respecting Vite's configured `base`. */
-export function getMarsModelUrl(id: MarsTargetId): string {
+/** Terrain asset names expected under public/models/mars/<name>.glb. */
+export type MarsTerrainModelName = 'mars_cliffs' | 'mars_rocks';
+
+/** Resolves a public GLB path under public/models/mars respecting Vite's configured `base`. */
+function resolveMarsModelUrl(filename: string): string {
   const base = import.meta.env.BASE_URL || '/';
   const normalized = base.endsWith('/') ? base : `${base}/`;
-  return `${normalized}models/mars/${id}.glb`;
+  return `${normalized}models/mars/${filename}.glb`;
+}
+
+/** Resolves the public asset URL for a station GLB respecting Vite's configured `base`. */
+export function getMarsModelUrl(id: MarsTargetId): string {
+  return resolveMarsModelUrl(id);
+}
+
+/** Resolves the public asset URL for a terrain GLB respecting Vite's configured `base`. */
+export function getMarsTerrainModelUrl(name: MarsTerrainModelName): string {
+  return resolveMarsModelUrl(name);
 }
 
 function isGlbPayload(buffer: ArrayBuffer, contentType: string | null): boolean {
@@ -109,25 +122,19 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
-/**
- * Concurrently-safe lazy loader for a single Mars station GLB.
- * - Uses fetch + AbortSignal so Vite SPA HTML fallbacks and 404s never throw into GLTFLoader.
- * - Always disposes parsed GPU resources if aborted mid-flight before returning.
- * - Returns `null` on fallback/failure so callers quietly keep procedural geometry.
- */
-export async function loadMarsStationModel(
-  id: MarsTargetId,
+async function loadMarsGlbByUrl(
+  label: string,
+  url: string,
   options: { signal: AbortSignal },
 ): Promise<THREE.Group | null> {
   const { signal } = options;
   if (signal.aborted || shouldUseProceduralMarsModels()) return null;
 
-  const url = getMarsModelUrl(id);
   try {
     const response = await fetch(url, { signal, cache: 'default' });
     if (signal.aborted) return null;
     if (!response.ok) {
-      console.warn(`[marsModels] ${id}.glb unavailable (HTTP ${response.status}); keeping procedural fallback.`);
+      console.warn(`[marsModels] ${label}.glb unavailable (HTTP ${response.status}); keeping procedural fallback.`);
       return null;
     }
 
@@ -136,7 +143,7 @@ export async function loadMarsStationModel(
     if (signal.aborted) return null;
 
     if (!isGlbPayload(buffer, contentType)) {
-      console.warn(`[marsModels] ${id}.glb did not return a valid GLB payload; keeping procedural fallback.`);
+      console.warn(`[marsModels] ${label}.glb did not return a valid GLB payload; keeping procedural fallback.`);
       return null;
     }
 
@@ -153,7 +160,31 @@ export async function loadMarsStationModel(
     return gltf.scene;
   } catch (error) {
     if (signal.aborted || isAbortError(error)) return null;
-    console.warn(`[marsModels] Failed to load ${id}.glb; keeping procedural fallback.`, error);
+    console.warn(`[marsModels] Failed to load ${label}.glb; keeping procedural fallback.`, error);
     return null;
   }
+}
+
+/**
+ * Concurrently-safe lazy loader for a single Mars station GLB.
+ * - Uses fetch + AbortSignal so Vite SPA HTML fallbacks and 404s never throw into GLTFLoader.
+ * - Always disposes parsed GPU resources if aborted mid-flight before returning.
+ * - Returns `null` on fallback/failure so callers quietly keep procedural geometry.
+ */
+export function loadMarsStationModel(
+  id: MarsTargetId,
+  options: { signal: AbortSignal },
+): Promise<THREE.Group | null> {
+  return loadMarsGlbByUrl(id, getMarsModelUrl(id), options);
+}
+
+/**
+ * Concurrently-safe lazy loader for Mars hybrid terrain GLBs (`mars_cliffs` / `mars_rocks`).
+ * Shares the same AbortSignal, GLB magic check, `?marsModels=procedural` bypass, and disposal guards.
+ */
+export function loadMarsTerrainModel(
+  name: MarsTerrainModelName,
+  options: { signal: AbortSignal },
+): Promise<THREE.Group | null> {
+  return loadMarsGlbByUrl(name, getMarsTerrainModelUrl(name), options);
 }
